@@ -110,6 +110,26 @@ On a touch screen, such as Rex on iPhone, a tap is a click with no pointer movem
 - a pinned popup closes on a tap on its `×` or anywhere outside it
 - an open popup stays above the input box when the keyboard opens or closes and the terminal changes size
 
+When the input box is narrower than 60 columns, a tap anywhere on its top border opens one full-width sheet instead, with a titled section for each label. The model comes first, since the speed and thinking choices are the current model's; a model with no speed choices has no speed section:
+
+```text
+╭──────────────────────────────────────────── × ╮
+│ Model                                         │
+│ → ✓ gpt-6.3-astra     openai-codex            │
+│     gpt-6.1-sol       openai-codex            │
+│     Other…            all models              │
+│ Thinking                                      │
+│   ✓ low      Light reasoning (~2k tokens)     │
+│     medium   Moderate reasoning (~8k tokens)  │
+╰ ↓ 3 more ─────────────────────────────────────╯
+╭────────────────────────── gpt-6.3-astra • low ╮
+```
+
+- three one-row labels side by side are hard to hit with a finger; the whole border row is not
+- tap a row to pick it. When the sheet is taller than the room above the input box, drag to scroll it; it refits when the keyboard opens or closes
+- the arrow keys, Enter and Escape work too
+- with a mouse, a label you hover first still opens its own popup, and the bottom-border quota keeps its own popup at every width
+
 Mouse clicks are only delivered in Pi's fullscreen TUI mode; in regular mode the terminal owns the scrollback and Pi does not capture mouse input. Hover needs pointer-motion reporting, which Pi turns off inside tmux, zellij and screen to keep those multiplexers responsive; there the model and thinking popups still open on click. Without hover, a click on the speed label opens its choices, as a tap does.
 
 ## Optional subscription retry waiting
