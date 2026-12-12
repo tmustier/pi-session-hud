@@ -35,6 +35,13 @@ export type ChromeMenu = {
 	/** Handle a label click directly instead of pinning its popup; hovering still previews the rows. */
 	onClick?: () => void | Promise<void>;
 	onSelect?: (value: string) => void | Promise<void>;
+	/**
+	 * For an `extend` menu whose `current` is one of its own rows, such as a mode that takes
+	 * the place of the thinking level: that row is the popup's current choice instead of the
+	 * built-in one, and its label replaces the built-in segment on the border. Called when the
+	 * user then picks a built-in row, before that row is applied.
+	 */
+	onDeselect?: () => void | Promise<void>;
 };
 
 export type ChromeMenuRemoval = {
@@ -67,7 +74,7 @@ export function parseChromeMenuItems(value: unknown): ChromeMenuItem[] {
 export function parseChromeMenu(value: unknown): ChromeMenu | ChromeMenuRemoval | undefined {
 	if (!isRecord(value) || value.protocolVersion !== 1 || typeof value.id !== "string" || value.id === "") return undefined;
 	if (value.remove === true) return { protocolVersion: 1, id: value.id, remove: true };
-	const { label, title, items, current, extend, onClick, onSelect } = value;
+	const { label, title, items, current, extend, onClick, onSelect, onDeselect } = value;
 	if (label !== undefined && typeof label !== "string") return undefined;
 	if (title !== undefined && typeof title !== "string") return undefined;
 	if (items !== undefined && typeof items !== "function" && !Array.isArray(items)) return undefined;
@@ -75,6 +82,7 @@ export function parseChromeMenu(value: unknown): ChromeMenu | ChromeMenuRemoval 
 	if (extend !== undefined && extend !== "model" && extend !== "thinking") return undefined;
 	if (onClick !== undefined && typeof onClick !== "function") return undefined;
 	if (onSelect !== undefined && typeof onSelect !== "function") return undefined;
+	if (onDeselect !== undefined && typeof onDeselect !== "function") return undefined;
 	return {
 		protocolVersion: 1,
 		id: value.id,
@@ -85,6 +93,7 @@ export function parseChromeMenu(value: unknown): ChromeMenu | ChromeMenuRemoval 
 		...(extend !== undefined ? { extend } : {}),
 		...(onClick !== undefined ? { onClick: async () => { await onClick(); } } : {}),
 		...(onSelect !== undefined ? { onSelect: onSelect as ChromeMenu["onSelect"] } : {}),
+		...(onDeselect !== undefined ? { onDeselect: onDeselect as ChromeMenu["onDeselect"] } : {}),
 	};
 }
 

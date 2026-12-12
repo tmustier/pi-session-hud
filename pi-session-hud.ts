@@ -1000,6 +1000,17 @@ export default function (pi: ExtensionAPI) {
 		return items;
 	}
 
+	/** The row of an `extend` menu that is current, and so stands in for the built-in choice. */
+	function extendedCurrent(extend: ChromeMenuExtend): { menu: ChromeMenu; item: ChromeMenuItem } | undefined {
+		for (const menu of chromeMenus.values()) {
+			if (menu.extend !== extend) continue;
+			const resolved = resolveChromeMenu(menu);
+			const item = resolved.items.find((entry) => entry.value === resolved.current);
+			if (item) return { menu, item };
+		}
+		return undefined;
+	}
+
 	function isStaleExtensionError(err: unknown): boolean {
 		const message = err instanceof Error ? err.message : String(err ?? "");
 		return message.includes("stale after session replacement");
@@ -1114,7 +1125,10 @@ export default function (pi: ExtensionAPI) {
 	function currentModelLabelSegments(): LabelSegment[] {
 		const model = currentCtx?.model;
 		if (!model) return [];
-		return modelLabelSegments(model, pi.getThinkingLevel(), extensionSpeedMode ?? lastRequestSpeedMode, chromeMenuLabels());
+		return modelLabelSegments(model, pi.getThinkingLevel(), extensionSpeedMode ?? lastRequestSpeedMode, chromeMenuLabels()).map((segment) => {
+			const standIn = segment.target === "model" || segment.target === "thinking" ? extendedCurrent(segment.target) : undefined;
+			return standIn ? { ...segment, text: standIn.item.label.trim() } : segment;
+		});
 	}
 
 	function syncExtensionStatuses(footerData: ReadonlyFooterDataProvider): string[] {
@@ -1403,11 +1417,14 @@ export default function (pi: ExtensionAPI) {
 				}
 				const thinking = pi.getThinkingLevel();
 				const builtIn: ChromeMenuExtend = target === "model" ? "model" : "thinking";
+				// A current extension row stands in for the built-in choice, so no built-in row is checked.
+				const standIn = extendedCurrent(builtIn);
 				const items = builtIn === "model"
-					? modelPopupItems(ctx.scopedModels, model)
-					: thinkingPopupItems(getSupportedThinkingLevels(model), thinking);
+					? modelPopupItems(ctx.scopedModels, standIn ? undefined : model)
+					: thinkingPopupItems(getSupportedThinkingLevels(model), standIn ? "" : thinking);
 				items.push(...chromeMenuExtensions(builtIn));
-				return { title: builtIn === "model" ? "Model" : "Thinking", items, preselect: builtIn === "model" ? modelKey(model) : thinking };
+				const preselect = standIn ? menuItemValue(standIn.menu.id, standIn.item.value) : builtIn === "model" ? modelKey(model) : thinking;
+				return { title: builtIn === "model" ? "Model" : "Thinking", items, preselect };
 			}
 
 			async function applyPopupChoice(target: ChromeTarget, value: string, ctx: ExtensionContext): Promise<void> {
@@ -1417,6 +1434,7 @@ export default function (pi: ExtensionAPI) {
 					return;
 				}
 				if (target === "thinking") {
+					await extendedCurrent("thinking")?.menu.onDeselect?.();
 					pi.setThinkingLevel(value as ThinkingLevel);
 					return;
 				}
@@ -1426,6 +1444,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				const picked = ctx.scopedModels.find((entry) => modelKey(entry.model) === value);
 				if (!picked) return;
+				await extendedCurrent("model")?.menu.onDeselect?.();
 				if (!(await pi.setModel(picked.model))) {
 					ctx.ui.notify(`No credentials configured for ${picked.model.provider}`, "error");
 					return;
