@@ -204,6 +204,7 @@ export default function (pi: ExtensionAPI) {
 - `onClick` handles a mouse click on the label directly instead of pinning its popup; hovering still previews the rows. Vibes uses it to cycle the supported speed modes. A tap, or a click where hover is unavailable, opens the rows instead when the menu has any
 - a label without `items` or `onClick` is informational: it is drawn but not clickable
 - `extend: "model"` or `extend: "thinking"` appends the rows to that built-in popup instead; `onSelect` still receives the row's own `value`
+- when an `extend` menu's `current` is one of its own rows, that row stands in for the built-in choice: it is the checked row, no built-in row is checked, and its label replaces the model id or thinking level on the border. Use it for a mode that takes the place of the thinking level. Picking a built-in row then calls `onDeselect` before applying the row; throw from it to refuse, and the message is shown
 - `{ protocolVersion: 1, id, remove: true }` withdraws a menu
 - malformed payloads are ignored; the HUD re-renders the border whenever a menu changes
 - the reserved `fast-mode` menu is placed before the model id, replaces the passive speed indicator and suppresses the duplicate footer status; its controller remains responsible for supported choices and persistence

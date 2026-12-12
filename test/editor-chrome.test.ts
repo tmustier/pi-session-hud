@@ -1041,6 +1041,7 @@ test("an extension can append rows to the built-in model popup and receives thei
 test("chrome menu payloads are validated", () => {
 	assert.equal(parseChromeMenu({ protocolVersion: 1, id: "x", extend: "footer" }), undefined);
 	assert.equal(parseChromeMenu({ protocolVersion: 1, id: "x", onSelect: "nope" }), undefined);
+	assert.equal(parseChromeMenu({ protocolVersion: 1, id: "x", onDeselect: "nope" }), undefined);
 	assert.deepEqual(parseChromeMenu({ protocolVersion: 1, id: "x", remove: true }), { protocolVersion: 1, id: "x", remove: true });
 	const parsed = parseChromeMenu({ protocolVersion: 1, id: "x", label: "L", items: [{ value: "a", label: "A" }, { value: 1, label: "bad" }, "junk"] });
 	assert.deepEqual(parsed, { protocolVersion: 1, id: "x", label: "L", items: [{ value: "a", label: "A" }] });
@@ -1553,6 +1554,76 @@ test("the sheet lists the model first, then what depends on it; a speed menu tha
 		// What a speed controller does when the current model has no speed choices.
 		hud.bus.emit(CHROME_MENU_EVENT, { protocolVersion: 1, id: "fast-mode", remove: true });
 		assert.deepEqual(await titles(), ["│ Model │", "│ Thinking │"]);
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("an extension row can stand in for the thinking level: it is the current row and the border label, until a level is picked", async () => {
+	const hud = installHud("medium");
+	await hud.fire("session_start");
+	let persistent = false;
+	const calls: string[] = [];
+	const publish = () => hud.bus.emit(CHROME_MENU_EVENT, {
+		protocolVersion: 1,
+		id: "persistent",
+		extend: "thinking",
+		items: () => [{ value: "persistent", label: "persistent", description: "Works until done" }],
+		current: () => persistent ? "persistent" : undefined,
+		onSelect: () => { calls.push("select"); persistent = true; publish(); },
+		onDeselect: () => { calls.push("deselect"); persistent = false; publish(); },
+	});
+	publish();
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		const open = async () => {
+			const at = strip(editor.render(60)[0]!).lastIndexOf(" • ") + 4;
+			editor.handleMouse(mouse({ x: at, y: 0 }));
+			await settle();
+			const popup = hud.popups.at(-1)!.component;
+			return { popup, rows: popup.render(60).map(strip).slice(1, -1).map((row) => row.replace(/\s+/g, " ").trim()) };
+		};
+		assert.match(strip(editor.render(60)[0]!), /─ gpt-5\.6-sol • medium ╮$/);
+		let { popup, rows } = await open();
+		assert.deepEqual(rows.slice(3), ["│ → ✓ medium Moderate reasoning (~8k tokens) │", "│ high Deep reasoning (~16k tokens) │", "│ persistent Works until done │"]);
+		popup.handleMouse(mouse({ x: 6, y: 6, width: 60, height: 8 }));
+		await settle();
+		assert.deepEqual(calls, ["select"]);
+		assert.deepEqual(hud.changes, []);
+
+		// It replaces the level on the border, still opens the thinking popup, and no level is checked.
+		assert.match(strip(editor.render(60)[0]!), /─ gpt-5\.6-sol • persistent ╮$/);
+		({ popup, rows } = await open());
+		assert.deepEqual(rows.slice(3), ["│ medium Moderate reasoning (~8k tokens) │", "│ high Deep reasoning (~16k tokens) │", "│ → ✓ persistent Works until done │"]);
+
+		// Picking a level leaves the mode first, then applies the level.
+		popup.handleMouse(mouse({ x: 6, y: 5, width: 60, height: 8 }));
+		await settle();
+		assert.deepEqual(calls, ["select", "deselect"]);
+		assert.deepEqual(hud.changes, ["thinking:high"]);
+		assert.match(strip(editor.render(60)[0]!), /─ gpt-5\.6-sol • high ╮$/);
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("a level is not applied when the mode it would replace refuses to be left", async () => {
+	const hud = installHud("medium");
+	await hud.fire("session_start");
+	hud.bus.emit(CHROME_MENU_EVENT, {
+		protocolVersion: 1, id: "persistent", extend: "thinking", current: "persistent",
+		items: [{ value: "persistent", label: "persistent" }],
+		onDeselect: () => { throw new Error("Stop the current turn first."); },
+	});
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		const at = strip(editor.render(60)[0]!).indexOf("persistent") + 1;
+		editor.handleMouse(mouse({ x: at, y: 0 }));
+		await settle();
+		hud.popups[0]!.component.handleMouse(mouse({ x: 6, y: 5, width: 60, height: 8 }));
+		await settle();
+		assert.deepEqual(hud.changes, []);
+		assert.deepEqual(hud.notices, ["Stop the current turn first."]);
 	} finally {
 		await hud.fire("session_shutdown");
 	}
