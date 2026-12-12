@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- The model popup shows only the provider beside each model. A scoped model's own thinking level is no longer listed there; picking the model still applies it.
+
 ## [0.9.0] - 2026-11-03
 
 Bug fixes and performance improvements.
