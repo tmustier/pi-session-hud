@@ -371,10 +371,10 @@ export function modelKey(model: { provider: string; id: string }): string {
 }
 
 export function modelPopupItems(scoped: readonly ScopedModel[], current: ModelIdentity | undefined): SelectItem[] {
-	const items: SelectItem[] = scoped.map(({ model, thinkingLevel }) => ({
+	const items: SelectItem[] = scoped.map(({ model }) => ({
 		value: modelKey(model),
 		label: `${current && sameModel(model, current) ? "✓ " : "  "}${model.id}`,
-		description: thinkingLevel ? `${model.provider} · ${thinkingLevel}` : model.provider,
+		description: model.provider,
 	}));
 	items.push({ value: OTHER_MODELS_VALUE, label: "  Other…", description: "all models" });
 	return items;

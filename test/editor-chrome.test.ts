@@ -310,7 +310,7 @@ test("clicking the model id with a scope pops up the scoped models above the fra
 		const rows = component.render(width).map(strip);
 		assert.equal(rows.length, 5);
 		assert.match(rows[0]!, /^╭ Model ─+╮$/);
-		assert.match(rows[1]!, /^│ →   claude-fable-5\s+anthropic · high\s+│$/);
+		assert.match(rows[1]!, /^│ →   claude-fable-5\s+anthropic\s+│$/);
 		assert.match(rows[2]!, /^│     gpt-6-astra\s+openai-codex\s+│$/);
 		assert.match(rows[3]!, /^│     Other…\s+all models\s+│$/);
 		assert.match(rows[4]!, /^╰─+╯$/);
@@ -444,7 +444,7 @@ test("popup items and geometry", () => {
 	const models = modelPopupItems([{ model: scopedFable as never }, { model: scopedAstra as never, thinkingLevel: "low" as never }], scopedAstra);
 	assert.deepEqual(models.map((item) => [item.value, item.label, item.description]), [
 		["anthropic/claude-fable-5", "  claude-fable-5", "anthropic"],
-		["openai-codex/gpt-6-astra", "✓ gpt-6-astra", "openai-codex · low"],
+		["openai-codex/gpt-6-astra", "✓ gpt-6-astra", "openai-codex"],
 		[OTHER_MODELS_VALUE, "  Other…", "all models"],
 	]);
 
