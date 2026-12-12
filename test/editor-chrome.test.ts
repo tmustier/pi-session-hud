@@ -1529,3 +1529,31 @@ test("the sheet is keyboard navigable: arrows skip section titles, Enter picks, 
 	new ChromeSheet(sections, () => 10, (text) => text, { fg: (_color, text) => text }, (value) => dismissed.push(value)).handleInput("\x1b");
 	assert.deepEqual(dismissed, [undefined]);
 });
+
+test("the sheet lists the model first, then what depends on it; a speed menu that is withdrawn leaves no section", async () => {
+	const hud = installHud("medium", { scoped: [{ model: scopedFable }] });
+	await hud.fire("session_start");
+	hud.bus.emit(CHROME_MENU_EVENT, { protocolVersion: 1, id: "fast-mode", title: "Speed", label: "standard", current: "off", items: [{ value: "off", label: "Standard" }, { value: "fast", label: "Fast" }] });
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		const width = SHEET_MAX_WIDTH - 10;
+		const titles = async () => {
+			// The border still reads speed first.
+			editor.render(width);
+			editor.handleMouse(mouse({ x: 4, y: 0, screenY: 30, width }));
+			await settle();
+			const sheet = hud.popups.at(-1)!.component;
+			const rows = sheetRows(sheet, width).filter((row) => /^│ (Model|Speed|Thinking) │$/.test(row));
+			sheet.close(undefined);
+			await settle();
+			return rows;
+		};
+		assert.match(strip(editor.render(width)[0]!), /─ standard • gpt-5\.6-sol • medium ╮$/);
+		assert.deepEqual(await titles(), ["│ Model │", "│ Speed │", "│ Thinking │"]);
+		// What a speed controller does when the current model has no speed choices.
+		hud.bus.emit(CHROME_MENU_EVENT, { protocolVersion: 1, id: "fast-mode", remove: true });
+		assert.deepEqual(await titles(), ["│ Model │", "│ Thinking │"]);
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});

@@ -1452,9 +1452,12 @@ export default function (pi: ExtensionAPI) {
 				// Only the sheet changes height after it opens.
 				let currentHeight: (() => number) | undefined;
 				if (target === "sheet") {
-					// One section per label, in the order the border shows them.
+					// One section per label. The model comes first because the rest depend on it: the
+					// speed and thinking choices are the current model's, and a model with no speed
+					// choices has no speed label, so no section.
 					const sections: SheetSection[] = [];
-					for (const segment of currentModelLabelSegments()) {
+					const segments = currentModelLabelSegments();
+					for (const segment of [...segments.filter((entry) => entry.target === "model"), ...segments.filter((entry) => entry.target !== "model")]) {
 						if (!segment.target) continue;
 						const spec = segment.target === "model" && ctx.scopedModels.length === 0
 							? { title: "Model", items: [{ value: OTHER_MODELS_VALUE, label: "  All models…" }] }

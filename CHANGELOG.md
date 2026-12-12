@@ -5,7 +5,7 @@
 ### Added
 
 - Touch support, for example Rex on iPhone. A tap on the speed label opens its choices instead of cycling, since a tap has no hover preview; a mouse click after hovering still cycles.
-- On an input box narrower than 60 columns, a tap anywhere on the top border opens one full-width sheet with a section per label (speed, model, thinking and any extension menu). It scrolls by drag when it is taller than the room above the input box. A label hovered with a mouse first keeps its own popup.
+- On an input box narrower than 60 columns, a tap anywhere on the top border opens one full-width sheet with a section per label: the model first, then the speed and thinking choices that depend on it, then any extension menu. A model with no speed choices has no speed section. It scrolls by drag when it is taller than the room above the input box. A label hovered with a mouse first keeps its own popup.
 - Pinned popups show a `×` in their top border and close on a click or tap anywhere outside them, so closing no longer needs Escape or a click that takes focus.
 
 ### Changed
