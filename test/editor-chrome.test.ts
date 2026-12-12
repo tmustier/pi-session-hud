@@ -53,6 +53,13 @@ const fakeTui = {
 	hasOverlay() { return this.overlays > 0; },
 };
 
+/** A button press at a screen cell, as the terminal sends it. */
+function press(screenX: number, screenY: number) {
+	process.stdin.emit("data", `\x1b[<0;${screenX + 1};${screenY + 1}M`);
+}
+// Watching presses starts stdin flowing, which would keep the test process alive.
+after(() => process.stdin.pause());
+
 function mouse(overrides: Partial<TuiMouseEvent>): TuiMouseEvent {
 	return {
 		type: "click",
@@ -159,6 +166,7 @@ function installHud(
 	const popups: FakePopup[] = [];
 	const changes: string[] = [];
 	const notices: string[] = [];
+	const aborts = { count: 0 };
 	const fakeEditor = {
 		actionHandlers: new Map<string, () => void>([
 			["app.model.select", () => actions.push("model")],
@@ -210,6 +218,7 @@ function installHud(
 		cwd: "/tmp",
 		model,
 		isProjectTrusted: () => true,
+		abort: () => { aborts.count++; },
 		getContextUsage: () => null,
 		sessionManager: { getBranch: () => [] },
 		modelRegistry: {
@@ -250,7 +259,7 @@ function installHud(
 		await fire("model_select");
 	};
 	const renderFooter = (width: number) => footerFactory!(fakeTui, footerTheme, footerData).render(width).map((line) => strip(line).replace(/ +/g, " ").trim()).join("\n");
-	return { fire, selectModel, createCtx, handlers, editorFactory: () => editorFactory!, fakeEditor, actions, forwarded, popups, changes, notices, bus, emitted, statuses, renderFooter };
+	return { fire, selectModel, createCtx, handlers, editorFactory: () => editorFactory!, fakeEditor, actions, forwarded, popups, changes, notices, aborts, bus, emitted, statuses, renderFooter };
 }
 
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
@@ -309,7 +318,7 @@ test("clicking the model id with a scope pops up the scoped models above the fra
 		assert.deepEqual(options, { overlay: true, overlayOptions: { row: 30 - 5, col: 3 + 60 - width, width, nonCapturing: false } });
 		const rows = component.render(width).map(strip);
 		assert.equal(rows.length, 5);
-		assert.match(rows[0]!, /^╭ Model ─+╮$/);
+		assert.match(rows[0]!, /^╭ Model ─+ × ╮$/);
 		assert.match(rows[1]!, /^│ →   claude-fable-5\s+anthropic\s+│$/);
 		assert.match(rows[2]!, /^│     gpt-6-astra\s+openai-codex\s+│$/);
 		assert.match(rows[3]!, /^│     Other…\s+all models\s+│$/);
@@ -376,7 +385,7 @@ test("clicking the thinking level pops up the model's supported levels with the 
 		const width = popupWidth(thinkingPopupItems(["off", "minimal", "low", "medium", "high"], "medium"), 120);
 		assert.equal((hud.popups[0]!.options as { overlayOptions: { width: number } }).overlayOptions.width, width);
 		const rows = hud.popups[0]!.component.render(width).map(strip);
-		assert.match(rows[0]!, /^╭ Thinking ─+╮$/);
+		assert.match(rows[0]!, /^╭ Thinking ─+ × ╮$/);
 		assert.deepEqual(rows.slice(1, -1).map((row) => row.replace(/\s+/g, " ").trim()), [
 			"│ off No reasoning │",
 			"│ minimal Very brief reasoning (~1k tokens) │",
@@ -813,7 +822,7 @@ test("another extension can add its own label and popup to the chrome over pi.ev
 		const popup = hud.popups[0]!.component;
 		const width = (hud.popups[0]!.options as { overlayOptions: { width: number } }).overlayOptions.width;
 		const rows = popup.render(width).map(strip);
-		assert.match(rows[0]!, /^╭ Dial mode ─+╮$/);
+		assert.match(rows[0]!, /^╭ Dial mode ─+ × ╮$/);
 		assert.deepEqual(rows.slice(1, -1).map((row) => row.replace(/\s+/g, " ").trim()), [
 			"│ medium balanced │",
 			"│ → ✓ ultra everything │",
@@ -918,6 +927,8 @@ for (const modes of [["off", "fast"], ["off", "fast", "ultrafast"]]) {
 				const line = strip(editor.render(80)[0]!);
 				return mouse({ type, button: type === "move" ? "none" : "left", x: line.indexOf(mode === "off" ? "standard" : `↯ ${mode}`) + 2, y: 0, width: 80 });
 			};
+			// A mouse always reports motion onto the label before it can click there.
+			editor.handleMouse(atLabel("move"));
 			editor.handleMouse(atLabel("click"));
 			await settle();
 			assert.equal(mode, "off");
@@ -1232,6 +1243,134 @@ test("shows the point where Pi's own compaction triggers as the context window",
 		assert.equal(hud.renderFooter(80), "░░░░░░ ? ?/250k↓ │ /tmp (main) openai-codex");
 	} finally {
 		writeGlobalSettings(NO_COMPACTION_SETTINGS);
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("a tap, which arrives with no pointer motion, opens the speed choices instead of cycling", async () => {
+	const hud = installHud("medium");
+	await hud.fire("session_start");
+	let mode = "fast";
+	let clicks = 0;
+	const publish = () => hud.bus.emit(CHROME_MENU_EVENT, {
+		protocolVersion: 1, id: "fast-mode", title: "Speed", label: mode === "off" ? "standard" : `↯ ${mode}`,
+		items: [{ value: "off", label: "Standard" }, { value: "fast", label: "Fast" }],
+		current: mode,
+		onClick: () => { clicks++; },
+		onSelect: (value: string) => { mode = value; publish(); },
+	});
+	publish();
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		const line = strip(editor.render(80)[0]!);
+		editor.handleMouse(mouse({ x: line.indexOf("↯ fast") + 2, y: 0, width: 80 }));
+		await settle();
+		assert.equal(clicks, 0);
+		assert.equal(hud.popups.length, 1);
+		const popup = hud.popups[0]!.component;
+		assert.equal(popup.focused, true);
+		assert.deepEqual(popup.render(30).map(strip).slice(1, -1).map((row) => row.replace(/\s+/g, " ").trim()), ["│ Standard │", "│ → ✓ Fast │"]);
+		popup.handleMouse(mouse({ x: 5, y: 1, width: 30, height: 4 }));
+		await settle();
+		assert.equal(mode, "off");
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("a pinned popup shows a close control and a tap on it closes the popup; a hover preview has none", async () => {
+	const hud = installHud("medium");
+	await hud.fire("session_start");
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		editor.render(60);
+		editor.handleMouse(mouse({ type: "move", button: "none", x: 55, y: 0 }));
+		await wait(HOVER_OPEN_DELAY_MS + 20);
+		const preview = hud.popups[0]!.component;
+		const width = (hud.popups[0]!.options as { overlayOptions: { width: number } }).overlayOptions.width;
+		assert.match(strip(preview.render(width)[0]!), /^╭ Thinking ─+╮$/);
+		editor.handleMouse(mouse({ x: 55, y: 0 }));
+		assert.match(strip(preview.render(width)[0]!), /^╭ Thinking ─+ × ╮$/);
+
+		// The row below the control is an ordinary list row, not a second close target.
+		preview.handleMouse(mouse({ x: width - 3, y: 0, width, height: 9 }));
+		await settle();
+		assert.equal(preview.isClosed, true);
+		assert.deepEqual(hud.changes, []);
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("a press outside a pinned popup closes it; presses inside it or on a label do not", async () => {
+	const hud = installHud("medium");
+	await hud.fire("session_start");
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		editor.render(60);
+		// The editor frame starts at screen column 3, row 30; the thinking label is at x 52-57.
+		editor.handleMouse(mouse({ x: 55, y: 0, screenX: 58, screenY: 30 }));
+		await settle();
+		const popup = hud.popups[0]!.component;
+		const { row, col, width } = (hud.popups[0]!.options as { overlayOptions: { row: number; col: number; width: number } }).overlayOptions;
+		press(col + 2, row + 1);
+		press(3 + 40, 30);
+		await settle();
+		assert.equal(popup.isClosed, false);
+		// Pointer motion and wheel reports are not presses.
+		process.stdin.emit("data", "\x1b[<35;1;1M\x1b[<64;1;1M\x1b[<0;1;1m");
+		assert.equal(popup.isClosed, false);
+		press(10, 5);
+		assert.equal(popup.isClosed, true);
+		await settle();
+		assert.equal(process.stdin.listenerCount("data"), 0);
+		assert.deepEqual(hud.changes, []);
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("a hover preview ignores presses elsewhere, as before", async () => {
+	const hud = installHud("medium");
+	await hud.fire("session_start");
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		editor.render(60);
+		editor.handleMouse(mouse({ type: "move", button: "none", x: 55, y: 0 }));
+		await wait(HOVER_OPEN_DELAY_MS + 20);
+		press(10, 5);
+		assert.equal(hud.popups[0]!.component.isClosed, false);
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("while the agent runs, the bottom border offers a stop control that aborts the run", async () => {
+	const hud = installHud("medium");
+	await hud.fire("session_start");
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		assert.match(strip(editor.render(60)[2]!), /^╰─+ \$0\.000 ╯$/);
+		// Idle: the bottom-left corner belongs to the editor.
+		editor.handleMouse(mouse({ x: 3, y: 2 }));
+		assert.equal(hud.aborts.count, 0);
+		assert.equal(hud.forwarded.length, 1);
+
+		await hud.fire("agent_start");
+		assert.match(strip(editor.render(60)[2]!), /^╰ ■ stop ─+ \$0\.000 ╯$/);
+		editor.handleMouse(mouse({ type: "press", x: 3, y: 2 }));
+		editor.handleMouse(mouse({ x: 3, y: 2 }));
+		editor.handleMouse(mouse({ x: 0, y: 2 }));
+		editor.handleMouse(mouse({ x: 8, y: 2 }));
+		assert.equal(hud.aborts.count, 3);
+		editor.handleMouse(mouse({ x: 9, y: 2 }));
+		assert.equal(hud.aborts.count, 3);
+		assert.equal(hud.forwarded.length, 2);
+		assert.equal(hud.popups.length, 0);
+
+		await hud.fire("agent_end");
+		assert.match(strip(editor.render(60)[2]!), /^╰─+ \$0\.000 ╯$/);
+	} finally {
 		await hud.fire("session_shutdown");
 	}
 });

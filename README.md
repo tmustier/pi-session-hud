@@ -30,11 +30,12 @@ The editor border:
   - the model id lists the session's scoped models (`--models` or the `enabledModels` setting, the same set as `/scoped-models`) with the current one checked, plus `Other…`, which opens Pi's full model selector on the all scope; with no scope configured a click goes straight to Pi's selector
   - the thinking level lists the levels the current model supports, with the current one checked
   - hovering a label shows its popup without taking focus: click a row to pick, or keep typing and it gets out of the way; it follows the pointer to the other label and closes when the pointer leaves
-  - clicking a label pins the popup: the arrow keys and Enter work, and it stays until you pick, press Escape, click the label again, or click anywhere else that takes focus
+  - clicking or tapping a label pins the popup: the arrow keys and Enter work, and it stays until you pick, press Escape, click the label again, click the `×` in its top border, or click anywhere outside it
 - other extensions can add their own labels and popup rows next to these; see [Chrome menus for other extensions](#chrome-menus-for-other-extensions)
 - bottom right: `44% left` weekly subscription quota, or session cost (`$0.042`) when using API-key billing
   - the quota opens a read-only popup on hover or click, one line per window the provider reports: `Weekly: 60% used (10% ahead) | resets in 3d12h`, plus a `5h:` line when there is a 5-hour window (Anthropic; Codex plans without one show only the weekly line)
   - the pace compares what you have used with how much of the window has elapsed: `12% ahead` (red) means 12 points more used than a steady burn would have reached by now, `12% behind` (green) means 12 points less, `on pace` when they match
+- bottom left, while the agent is running: `■ stop`, which aborts the run like Escape does
 - one-column input gutter with word wrapping inside a full rounded border; scroll indicators (`↑ 3 more`) stay visible in the border
 
 ## Install
@@ -102,7 +103,15 @@ The HUD and auto-compact communicate through Pi's shared extension event bus. Th
 
 Git state refreshes at session start and after each agent run, not while idle.
 
-Mouse clicks are only delivered in Pi's fullscreen TUI mode; in regular mode the terminal owns the scrollback and Pi does not capture mouse input. Hover needs pointer-motion reporting, which Pi turns off inside tmux, zellij and screen to keep those multiplexers responsive; there the model and thinking popups still open on click. The speed label still cycles on click; use `/fast on`, `/fast off` or `/fast ultrafast` to choose a mode when hover is unavailable.
+### Touch
+
+On a touch screen, such as Rex on iPhone, a tap is a click with no pointer movement before it, so nothing depends on hover or on keys a phone keyboard lacks:
+
+- a tap on any label opens its popup pinned. That includes the speed label: a mouse click cycles it because hover already shows the choices, and a tap opens the choices instead
+- a pinned popup closes on a tap on its `×` or anywhere outside it
+- `■ stop` in the bottom border stops a run without Escape
+
+Mouse clicks are only delivered in Pi's fullscreen TUI mode; in regular mode the terminal owns the scrollback and Pi does not capture mouse input. Hover needs pointer-motion reporting, which Pi turns off inside tmux, zellij and screen to keep those multiplexers responsive; there the model and thinking popups still open on click. Without hover, a click on the speed label opens its choices, as a tap does.
 
 ## Optional subscription retry waiting
 
@@ -173,7 +182,7 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
-- `onClick` handles a label click directly instead of pinning its popup; hovering still previews the rows. Vibes uses it to cycle the supported speed modes
+- `onClick` handles a mouse click on the label directly instead of pinning its popup; hovering still previews the rows. Vibes uses it to cycle the supported speed modes. A tap, or a click where hover is unavailable, opens the rows instead when the menu has any
 - a label without `items` or `onClick` is informational: it is drawn but not clickable
 - `extend: "model"` or `extend: "thinking"` appends the rows to that built-in popup instead; `onSelect` still receives the row's own `value`
 - `{ protocolVersion: 1, id, remove: true }` withdraws a menu

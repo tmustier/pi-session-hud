@@ -77,6 +77,7 @@ const POPUP_PADDING_X = 1;
 export const HOVER_OPEN_DELAY_MS = 120;
 /** Grace after the pointer reaches a popup edge; the cells beyond it send no events. */
 export const HOVER_LEAVE_DELAY_MS = 250;
+const STOP_LABEL = "■ stop";
 const MENU_TARGET_PREFIX = "menu:";
 const MENU_VALUE_SEPARATOR = "\u0000";
 /** Mirrors the descriptions in Pi's thinking selector. */
@@ -101,7 +102,7 @@ const CONTEXT_WARNING_LEVELS = {
 
 export type ContextBand = "healthy" | "yellow" | "amber" | "red";
 /** Built-in popups, or `menu:<id>` for one registered by another extension. */
-export type ChromeTarget = "model" | "thinking" | "usage" | `menu:${string}`;
+export type ChromeTarget = "model" | "thinking" | "usage" | "stop" | `menu:${string}`;
 export type LabelSegment = { text: string; target?: ChromeTarget };
 export type ChromeHotspot = { row: number; start: number; end: number; target: ChromeTarget };
 /** Geometry of the last rendered editor chrome, used to route mouse input. */
@@ -461,17 +462,54 @@ export type PopupPointer = "inside" | "edge";
 /** What the editor chrome needs from any popup it opens. */
 export interface ChromeOverlay extends Component {
 	onPointer: ((at: PopupPointer) => void) | undefined;
+	/** Show the close control; set once the popup is pinned. */
+	closable: boolean;
 	close(value?: string): void;
+}
+
+/** Drawn in a pinned popup's top border, so touch has a way out that needs no Escape key. */
+const POPUP_CLOSE_LABEL = " × ";
+
+/** The close control and the corner after it. */
+function isPopupCloseHit(event: TuiMouseEvent): boolean {
+	return event.y === 0 && event.x >= event.width - 1 - visibleWidth(POPUP_CLOSE_LABEL);
+}
+
+export type ScreenCell = { screenX: number; screenY: number };
+
+/**
+ * Button presses in a chunk of terminal input, as zero-based screen cells. Pointer motion
+ * and wheel reports are not presses.
+ */
+export function mousePresses(data: string): ScreenCell[] {
+	const presses: ScreenCell[] = [];
+	for (const match of data.matchAll(/\x1b\[<(\d+);(\d+);(\d+)M/g)) {
+		if ((Number(match[1]) & (32 | 64)) === 0) presses.push({ screenX: Number(match[2]) - 1, screenY: Number(match[3]) - 1 });
+	}
+	return presses;
+}
+
+/**
+ * Watch every button press, wherever it lands. Pi's fullscreen TUI consumes mouse input
+ * before extension input listeners run and gives no event for a press that hits nothing
+ * interactive, so this reads the terminal's input stream alongside Pi.
+ */
+function watchMousePresses(onPress: (press: ScreenCell) => void): () => void {
+	const listener = (chunk: unknown) => {
+		for (const press of mousePresses(String(chunk))) onPress(press);
+	};
+	process.stdin.on("data", listener);
+	return () => { process.stdin.off("data", listener); };
 }
 
 function popupPointerAt(event: TuiMouseEvent): PopupPointer {
 	return event.x === 0 || event.y === 0 || event.x === event.width - 1 ? "edge" : "inside";
 }
 
-function framePopup(title: string, body: readonly string[], width: number, border: (text: string) => string, theme: PopupTheme): string[] {
+function framePopup(title: string, body: readonly string[], width: number, border: (text: string) => string, theme: PopupTheme, closable: boolean): string[] {
 	const inner = Math.max(1, width - 2 - 2 * POPUP_PADDING_X);
 	const pad = " ".repeat(POPUP_PADDING_X);
-	const lines = [fitHorizontalBorder(theme.fg("accent", ` ${title} `), "", width, border, "╭", "╮")];
+	const lines = [fitHorizontalBorder(theme.fg("accent", ` ${title} `), closable ? theme.fg("muted", POPUP_CLOSE_LABEL) : "", width, border, "╭", "╮")];
 	for (const line of body) lines.push(`${border("│")}${pad}${padAnsiLine(line, inner)}${pad}${border("│")}`);
 	lines.push(fitHorizontalBorder("", "", width, border, "╰", "╯"));
 	return lines;
@@ -499,8 +537,9 @@ export function infoPopupHeight(lines: readonly string[], width: number): number
 export class InfoPopup implements ChromeOverlay {
 	private closed = false;
 	private _focused = false;
-	private rendered: { width: number; lines: string[] } | undefined;
+	private rendered: { width: number; closable: boolean; lines: string[] } | undefined;
 	onPointer: ((at: PopupPointer) => void) | undefined;
+	closable = false;
 
 	constructor(
 		private readonly title: string,
@@ -530,8 +569,8 @@ export class InfoPopup implements ChromeOverlay {
 	}
 
 	render(width: number): string[] {
-		if (this.rendered?.width !== width) {
-			this.rendered = { width, lines: framePopup(this.title, wrappedInfoPopupLines(this.lines, width), width, this.border, this.theme) };
+		if (this.rendered?.width !== width || this.rendered.closable !== this.closable) {
+			this.rendered = { width, closable: this.closable, lines: framePopup(this.title, wrappedInfoPopupLines(this.lines, width), width, this.border, this.theme, this.closable) };
 		}
 		return this.rendered.lines;
 	}
@@ -542,6 +581,7 @@ export class InfoPopup implements ChromeOverlay {
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult {
 		if (event.type === "move") this.onPointer?.(popupPointerAt(event));
+		else if (event.type === "click" && this.closable && isPopupCloseHit(event)) this.close();
 		return { handled: true, render: false };
 	}
 
@@ -558,6 +598,7 @@ export class ChromePopup implements ChromeOverlay {
 	private _focused = false;
 	/** Set by the owner to watch hover; the bottom edge borders the editor, which reports its own moves. */
 	onPointer: ((at: PopupPointer) => void) | undefined;
+	closable = false;
 
 	constructor(
 		private readonly title: string,
@@ -602,7 +643,7 @@ export class ChromePopup implements ChromeOverlay {
 
 	render(width: number): string[] {
 		const inner = Math.max(1, width - 2 - 2 * POPUP_PADDING_X);
-		return framePopup(this.title, this.list.render(inner).slice(0, this.rows), width, this.border, this.theme);
+		return framePopup(this.title, this.list.render(inner).slice(0, this.rows), width, this.border, this.theme, this.closable);
 	}
 
 	handleInput(data: string): void {
@@ -613,6 +654,10 @@ export class ChromePopup implements ChromeOverlay {
 		if (event.type === "move") {
 			this.onPointer?.(popupPointerAt(event));
 			return { handled: true, render: false };
+		}
+		if (event.type === "click" && this.closable && isPopupCloseHit(event)) {
+			this.close(undefined);
+			return { handled: true };
 		}
 		const inner = event.width - 2 - 2 * POPUP_PADDING_X;
 		const x = event.x - 1 - POPUP_PADDING_X;
@@ -776,6 +821,7 @@ export default function (pi: ExtensionAPI) {
 	let compactionSettings: CompactionSettingsReader | null = null;
 	let lastRequestSpeedMode: SpeedMode = "off";
 	let extensionSpeedMode: SpeedMode | null = null;
+	let agentRunning = false;
 
 	function selectedModelIdentity(ctx: ExtensionContext | null): ModelIdentity | undefined {
 		const model = ctx?.model;
@@ -1082,6 +1128,7 @@ export default function (pi: ExtensionAPI) {
 		firstUserText = null;
 		lastRequestSpeedMode = "off";
 		extensionSpeedMode = null;
+		agentRunning = false;
 		compactionSettings = readCompactionSettings(ctx.cwd, ctx.isProjectTrusted());
 		refreshContext(ctx);
 		requestAutoCompactPolicy(ctx);
@@ -1131,6 +1178,9 @@ export default function (pi: ExtensionAPI) {
 			}
 			let chromeLayout: ChromeLayout | null = null;
 			let hotspotPressed = false;
+			// The label the pointer last hovered. A touch tap arrives with no pointer motion
+			// before it, which is how a tap is told from a mouse click on the same label.
+			let hoveredTarget: ChromeTarget | undefined;
 			// A hover popup shows without focus and follows the pointer; a click on its label
 			// pins it (focus, keyboard navigation) until it is dismissed.
 			let activePopup: { target: ChromeTarget; pinned: boolean; close: () => void; pin: () => void } | null = null;
@@ -1191,6 +1241,7 @@ export default function (pi: ExtensionAPI) {
 
 			/** Pointer moved over the popup itself; only its top, left and right edges lead off-screen for us. */
 			function handlePopupPointer(at: PopupPointer) {
+				hoveredTarget = undefined;
 				cancelHoverOpen();
 				cancelHoverLeave();
 				if (at === "edge" && activePopup && !activePopup.pinned) {
@@ -1263,7 +1314,7 @@ export default function (pi: ExtensionAPI) {
 			async function openChromePopup(target: ChromeTarget, event: TuiMouseEvent, layout: ChromeLayout, pinned: boolean): Promise<void> {
 				const ctx = currentCtx;
 				const model = ctx?.model;
-				if (!ctx || !model) return;
+				if (!ctx || !model || target === "stop") return;
 				if (target === "model" && ctx.scopedModels.length === 0) {
 					// No scope configured: Pi's selector already opens on all models. Only a click goes there.
 					if (pinned) actionHandlers?.get(MODEL_SELECT_ACTION)?.();
@@ -1301,6 +1352,7 @@ export default function (pi: ExtensionAPI) {
 				const choice = ctx.ui.custom<string | undefined>((_tui, _theme, _keybindings, done) => {
 					popup = create(done);
 					popup.onPointer = handlePopupPointer;
+					popup.closable = pinned;
 					return popup;
 				}, { overlay: true, overlayOptions: { row, col, width, nonCapturing: !pinned } });
 				const opened = {
@@ -1310,14 +1362,29 @@ export default function (pi: ExtensionAPI) {
 					pin: () => {
 						opened.pinned = true;
 						cancelHoverLeave();
-						if (popup) tui.setFocus(popup);
+						if (popup) {
+							popup.closable = true;
+							tui.setFocus(popup);
+						}
 					},
 				};
 				activePopup = opened;
+				// A pinned popup only closes itself when something else takes focus, and a tap on
+				// the transcript takes none. Watch presses so a tap anywhere outside dismisses it.
+				const editorLeft = event.screenX - event.x;
+				const editorTop = event.screenY - event.y;
+				const stopWatchingPresses = watchMousePresses((press) => {
+					if (!opened.pinned) return;
+					const insidePopup = press.screenX >= col && press.screenX < col + width && press.screenY >= row && press.screenY < row + height;
+					// A press on a label is the editor's: it toggles this popup or swaps to another.
+					const onLabel = chromeLayout !== null && chromeTargetAt(chromeLayout, press.screenX - editorLeft, press.screenY - editorTop) !== undefined;
+					if (!insidePopup && !onLabel) popup?.close();
+				});
 				let value: string | undefined;
 				try {
 					value = await choice;
 				} finally {
+					stopWatchingPresses();
 					if (activePopup === opened) activePopup = null;
 				}
 				if (value !== undefined) await applyPopupChoice(target, value, ctx);
@@ -1339,14 +1406,22 @@ export default function (pi: ExtensionAPI) {
 				}
 				if (event.type === "move") {
 					const target = chromeTargetAt(layout, event.x, event.y);
+					hoveredTarget = target;
 					handleChromeHover(target, event, layout);
 					if (target) return { handled: true, render: false };
 				} else if (event.type === "click") {
 					const target = chromeTargetForEvent(layout, event);
 					if (target) {
 						cancelHoverOpen();
+						if (target === "stop") {
+							currentCtx?.abort();
+							return { handled: true };
+						}
 						const menuId = menuIdFromTarget(target);
-						const onClick = menuId === undefined ? undefined : chromeMenus.get(menuId)?.onClick;
+						const menu = menuId === undefined ? undefined : chromeMenus.get(menuId);
+						// Hovering previews the rows, so a mouse click can act directly. A tap has no
+						// preview, so it opens the rows instead; a menu without rows always acts.
+						const onClick = menu && (hoveredTarget === target || resolveChromeMenu(menu).items.length === 0) ? menu.onClick : undefined;
 						if (onClick) {
 							cancelHoverLeave();
 							activePopup?.close();
@@ -1390,6 +1465,8 @@ export default function (pi: ExtensionAPI) {
 					chromeLayout = null;
 					return renderEditor(width);
 				}
+				// A new width means the labels moved, and usually that another device attached.
+				if (chromeLayout?.width !== width) hoveredTarget = undefined;
 
 				try {
 					const innerWidth = Math.max(1, width - 2);
@@ -1405,7 +1482,9 @@ export default function (pi: ExtensionAPI) {
 					const usageSegments = inputUsageSegments(hudTheme);
 					const usageMetric = usageSegments.map((segment) => segment.text).join("");
 					const topLeft = topIndicator ? hudTheme.fg("dim", ` ${topIndicator} `) : "";
-					const bottomLeft = bottomIndicator ? hudTheme.fg("dim", ` ${bottomIndicator} `) : "";
+					// Stopping a run otherwise needs Escape, which a phone keyboard does not have.
+					const stopLabel = agentRunning ? ` ${STOP_LABEL} ` : "";
+					const bottomLeft = `${stopLabel ? hudTheme.fg("error", stopLabel) : ""}${bottomIndicator ? hudTheme.fg("dim", `${stopLabel ? "" : " "}${bottomIndicator} `) : ""}`;
 					const topRight = modelLabel ? hudTheme.fg("accent", ` ${modelLabel} `) : "";
 					const bottomRight = usageMetric ? ` ${usageMetric} ` : "";
 					const top = layoutHorizontalBorder(topLeft, topRight, width, border, "╭", "╮");
@@ -1432,6 +1511,8 @@ export default function (pi: ExtensionAPI) {
 						bottomIndex,
 						lineCount: rendered.length,
 						hotspots: [
+							// From the corner through the trailing pad, to give a finger the widest target.
+							...(stopLabel ? [{ row: bottomRow, start: 0, end: Math.min(1 + visibleWidth(stopLabel), bottom.rightStart), target: "stop" as const }] : []),
 							...labelHotspots(labelSegments, 0, top.rightStart + 1, top.rightStart + top.rightWidth),
 							...labelHotspots(usageSegments, bottomRow, bottom.rightStart + 1, bottom.rightStart + bottom.rightWidth),
 						],
@@ -1481,7 +1562,10 @@ export default function (pi: ExtensionAPI) {
 		unregisterChromeMenus();
 		teardown();
 	});
-	pi.on("agent_start", async (_event, ctx) => { refreshAndRender(ctx); });
+	pi.on("agent_start", async (_event, ctx) => {
+		agentRunning = true;
+		refreshAndRender(ctx);
+	});
 	pi.on("before_provider_request", (event, ctx) => {
 		currentCtx = ctx;
 		const payload = event.payload;
@@ -1496,6 +1580,7 @@ export default function (pi: ExtensionAPI) {
 		if (running) editorTui?.requestRender();
 	});
 	pi.on("agent_end", async (_event, ctx) => {
+		agentRunning = false;
 		refreshAndRender(ctx);
 		void refreshGit(ctx);
 		void refreshSubscriptionUsage(ctx);

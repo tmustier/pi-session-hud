@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Touch support, for example Rex on iPhone. A tap on the speed label opens its choices instead of cycling, since a tap has no hover preview; a mouse click after hovering still cycles.
+- Pinned popups show a `×` in their top border and close on a click or tap anywhere outside them, so closing no longer needs Escape or a click that takes focus.
+- `■ stop` in the bottom-left of the input border while the agent runs. Clicking or tapping it aborts the run.
+
 ### Changed
 
 - The model popup shows only the provider beside each model. A scoped model's own thinking level is no longer listed there; picking the model still applies it.
