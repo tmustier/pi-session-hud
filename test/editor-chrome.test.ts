@@ -158,7 +158,7 @@ type FakePopup = { component: ChromePopup; options: unknown };
 
 function installHud(
 	thinking: string,
-	options: { oauth?: boolean; capturePress?: boolean; reasoning?: boolean; scoped?: Array<{ model: FakeModel; thinkingLevel?: string }>; hasUI?: boolean; exec?: (command: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }> } = {},
+	options: { oauth?: boolean; capturePress?: boolean; reasoning?: boolean; scoped?: Array<{ model: FakeModel; thinkingLevel?: string }>; hasUI?: boolean; cwd?: string; sessionName?: string; exec?: (command: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }> } = {},
 ) {
 	const handlers = new Map<string, Handler[]>();
 	const actions: string[] = [];
@@ -205,7 +205,7 @@ function installHud(
 		getThinkingLevel: () => thinking,
 		setThinkingLevel: (level: string) => { thinking = level; changes.push(`thinking:${level}`); },
 		setModel: async (next: FakeModel) => { model = next; changes.push(`model:${next.provider}/${next.id}`); return next.provider !== "unauthenticated"; },
-		getSessionName: () => "",
+		getSessionName: () => options.sessionName ?? "",
 	};
 	let model: FakeModel = { id: "gpt-5.6-sol", provider: "openai-codex", api: "openai-codex-responses", contextWindow: 272_000, reasoning: options.reasoning ?? true };
 	const claims = { "https://api.openai.com/auth": { chatgpt_account_id: "acct_123" } };
@@ -214,7 +214,7 @@ function installHud(
 	// Pi creates a fresh ExtensionContext object for every event it emits.
 	const createCtx = () => ({
 		hasUI: options.hasUI ?? true,
-		cwd: "/tmp",
+		cwd: options.cwd ?? "/tmp",
 		model,
 		isProjectTrusted: () => true,
 		getContextUsage: () => null,
@@ -1339,6 +1339,53 @@ test("a hover preview ignores presses elsewhere, as before", async () => {
 		press(10, 5);
 		assert.equal(hud.popups[0]!.component.isClosed, false);
 	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("a narrow footer stays on one row: the session label truncates first, then the path goes", async () => {
+	const hud = installHud("medium", { cwd: "/srv/projects/pi-session-hud", sessionName: "Make the HUD work on a phone" });
+	await hud.fire("session_start");
+	try {
+		assert.equal(hud.renderFooter(80), "░░░░░░ ? ? │ /srv/projects/pi-session-hud (main) | Make the HUD work on a phone");
+		assert.equal(hud.renderFooter(60), "░░░░░░ ? ? │ /srv/projects/pi-session-hud (main) | Make th…");
+		// The path alone no longer fits beside the context bar, so the branch stands in for it.
+		assert.equal(hud.renderFooter(44), "░░░░░░ ? ? │ (main) | Make the HUD work on…");
+		assert.equal(hud.renderFooter(20), "░░░░░░ ? ? │ (main…");
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("a popup keeps its place above the editor when the terminal resizes, as when a phone keyboard opens", async () => {
+	const hud = installHud("medium");
+	await hud.fire("session_start");
+	const full = { ...fakeTui.terminal };
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		editor.render(60);
+		// The editor frame starts at screen column 3, row 30 of 40; the thinking label is at x 52-57.
+		editor.handleMouse(mouse({ x: 55, y: 0, screenX: 58, screenY: 30 }));
+		await settle();
+		const popup = hud.popups[0]!.component;
+		const placed = (hud.popups[0]!.options as { overlayOptions: { row: number; col: number; width: number } }).overlayOptions;
+		const before = { ...placed };
+		popup.render(before.width);
+		assert.deepEqual({ ...placed }, before);
+
+		// The keyboard takes 21 rows: the editor moves up with the bottom of the terminal, and so does the popup.
+		fakeTui.terminal.rows = full.rows - 21;
+		popup.render(before.width);
+		assert.equal(placed.row, before.row - 21);
+		assert.equal(placed.col, before.col);
+
+		// Presses are judged against where the popup is now, not where it opened.
+		press(before.col + 2, before.row - 21 + 1);
+		assert.equal(popup.isClosed, false);
+		press(before.col + 2, before.row + 1);
+		assert.equal(popup.isClosed, true);
+	} finally {
+		fakeTui.terminal.rows = full.rows;
 		await hud.fire("session_shutdown");
 	}
 });

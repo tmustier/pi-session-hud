@@ -108,6 +108,7 @@ On a touch screen, such as Rex on iPhone, a tap is a click with no pointer movem
 
 - a tap on any label opens its popup pinned. That includes the speed label: a mouse click cycles it because hover already shows the choices, and a tap opens the choices instead
 - a pinned popup closes on a tap on its `×` or anywhere outside it
+- an open popup stays above the input box when the keyboard opens or closes and the terminal changes size
 
 Mouse clicks are only delivered in Pi's fullscreen TUI mode; in regular mode the terminal owns the scrollback and Pi does not capture mouse input. Hover needs pointer-motion reporting, which Pi turns off inside tmux, zellij and screen to keep those multiplexers responsive; there the model and thinking popups still open on click. Without hover, a click on the speed label opens its choices, as a tap does.
 
@@ -187,7 +188,7 @@ export default function (pi: ExtensionAPI) {
 - malformed payloads are ignored; the HUD re-renders the border whenever a menu changes
 - the reserved `fast-mode` menu is placed before the model id, replaces the passive speed indicator and suppresses the duplicate footer status; its controller remains responsible for supported choices and persistence
 
-On narrow terminals the footer collapses gracefully: context + repo/branch/diff survive first, then the session label; the right-side reset detail shrinks to just the countdown (`3d04h`) and then disappears.
+On narrow terminals the footer stays on one row. The right-side reset detail shrinks to just the countdown (`3d04h`), which displaces the session label while it fits and then disappears; after that the session label truncates, and when the path no longer fits beside the context bar the branch and diff stats stand in for it: `██░░░░ 37% 149k │ (main) ~ | Simplify HUD…`.
 
 ## Changelog
 

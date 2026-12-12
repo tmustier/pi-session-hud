@@ -9,6 +9,14 @@
 
 ### Changed
 
+- A narrow footer stays on one row instead of growing to three. The session label truncates first; when the path no longer fits, the branch and diff stats stand in for it.
+
+### Fixed
+
+- A popup stays above the input box when the terminal resizes while it is open, for example when a phone keyboard opens. It used to keep the screen row it opened on.
+
+### Changed
+
 - The model popup shows only the provider beside each model. A scoped model's own thinking level is no longer listed there; picking the model still applies it.
 
 ## [0.9.0] - 2026-11-03

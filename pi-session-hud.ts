@@ -1102,17 +1102,13 @@ export default function (pi: ExtensionAPI) {
 
 			if (fitsLeftRight(fullLeft, detailFull, width)) return [line(fullLeft, detailFull)];
 			if (fitsLeftRight(compactLeft, detailCompact, width)) return [line(compactLeft, detailCompact)];
-			if (fitsLeftRight(compactLeftBase, detailCompact, width)) return [line(compactLeftBase, detailCompact)];
-			if (visibleFits(compactLeft, width)) return [fitLine(compactLeft, width)];
-			if (visibleFits(compactLeftBase, width)) {
-				return sessionLabel
-					? [fitLine(compactLeftBase, width), fitLine(`${gutter}${sessionLabel}`, width)]
-					: [fitLine(compactLeftBase, width)];
-			}
-
-			const lines = [fitLine(`${gutter}${contextCompact}`, width), fitLine(`${gutter}${locationCompact}`, width)];
-			if (sessionLabel) lines.push(fitLine(`${gutter}${sessionLabel}`, width));
-			return lines;
+			// The countdown outranks the session label; with no countdown the label truncates below.
+			if (detailCompact && fitsLeftRight(compactLeftBase, detailCompact, width)) return [line(compactLeftBase, detailCompact)];
+			// Narrower still, the footer stays on one row: rows are scarce on a phone, more so
+			// with its keyboard up. The session label truncates first, then the path goes.
+			if (visibleFits(compactLeftBase, width)) return [fitLine(compactLeft, width)];
+			const narrowLeftBase = `${gutter}${contextCompact} ${divider} ${locationCompact}`;
+			return [fitLine(sessionLabel ? `${narrowLeftBase} ${sessionDivider} ${sessionLabel}` : narrowLeftBase, width)];
 		} catch (err) {
 			if (isStaleExtensionError(err)) return [""];
 			throw err;
@@ -1345,13 +1341,29 @@ export default function (pi: ExtensionAPI) {
 					target === "usage" ? event.screenY : undefined,
 				);
 
+				// The editor sits at the bottom of the terminal, so when the terminal resizes (a phone
+				// keyboard opening takes half its rows) the popup keeps its distance from the bottom
+				// right corner. Pi reads these options on every frame.
+				const overlayOptions = { row, col, width, nonCapturing: !pinned };
+				const fromBottom = tui.terminal.rows - row;
+				const fromRight = tui.terminal.columns - col;
+				const place = () => {
+					overlayOptions.row = Math.max(0, tui.terminal.rows - fromBottom);
+					overlayOptions.col = Math.max(0, tui.terminal.columns - fromRight);
+				};
 				let popup: ChromeOverlay | undefined;
 				const choice = ctx.ui.custom<string | undefined>((_tui, _theme, _keybindings, done) => {
-					popup = create(done);
-					popup.onPointer = handlePopupPointer;
-					popup.closable = pinned;
-					return popup;
-				}, { overlay: true, overlayOptions: { row, col, width, nonCapturing: !pinned } });
+					const created = create(done);
+					created.onPointer = handlePopupPointer;
+					created.closable = pinned;
+					const render = created.render.bind(created);
+					created.render = (renderWidth) => {
+						place();
+						return render(renderWidth);
+					};
+					popup = created;
+					return created;
+				}, { overlay: true, overlayOptions });
 				const opened = {
 					target,
 					pinned,
@@ -1368,12 +1380,16 @@ export default function (pi: ExtensionAPI) {
 				activePopup = opened;
 				// A pinned popup only closes itself when something else takes focus, and a tap on
 				// the transcript takes none. Watch presses so a tap anywhere outside dismisses it.
-				const editorLeft = event.screenX - event.x;
-				const editorTop = event.screenY - event.y;
+				const editorFromRight = tui.terminal.columns - (event.screenX - event.x);
+				const editorFromBottom = tui.terminal.rows - (event.screenY - event.y);
 				const stopWatchingPresses = watchMousePresses((press) => {
 					if (!opened.pinned) return;
-					const insidePopup = press.screenX >= col && press.screenX < col + width && press.screenY >= row && press.screenY < row + height;
+					place();
+					const { row: top, col: left } = overlayOptions;
+					const insidePopup = press.screenX >= left && press.screenX < left + width && press.screenY >= top && press.screenY < top + height;
 					// A press on a label is the editor's: it toggles this popup or swaps to another.
+					const editorLeft = tui.terminal.columns - editorFromRight;
+					const editorTop = tui.terminal.rows - editorFromBottom;
 					const onLabel = chromeLayout !== null && chromeTargetAt(chromeLayout, press.screenX - editorLeft, press.screenY - editorTop) !== undefined;
 					if (!insidePopup && !onLabel) popup?.close();
 				});
