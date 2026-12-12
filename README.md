@@ -35,7 +35,6 @@ The editor border:
 - bottom right: `44% left` weekly subscription quota, or session cost (`$0.042`) when using API-key billing
   - the quota opens a read-only popup on hover or click, one line per window the provider reports: `Weekly: 60% used (10% ahead) | resets in 3d12h`, plus a `5h:` line when there is a 5-hour window (Anthropic; Codex plans without one show only the weekly line)
   - the pace compares what you have used with how much of the window has elapsed: `12% ahead` (red) means 12 points more used than a steady burn would have reached by now, `12% behind` (green) means 12 points less, `on pace` when they match
-- bottom left, while the agent is running: `■ stop`, which aborts the run like Escape does
 - one-column input gutter with word wrapping inside a full rounded border; scroll indicators (`↑ 3 more`) stay visible in the border
 
 ## Install
@@ -105,11 +104,10 @@ Git state refreshes at session start and after each agent run, not while idle.
 
 ### Touch
 
-On a touch screen, such as Rex on iPhone, a tap is a click with no pointer movement before it, so nothing depends on hover or on keys a phone keyboard lacks:
+On a touch screen, such as Rex on iPhone, a tap is a click with no pointer movement before it, so nothing depends on hover:
 
 - a tap on any label opens its popup pinned. That includes the speed label: a mouse click cycles it because hover already shows the choices, and a tap opens the choices instead
 - a pinned popup closes on a tap on its `×` or anywhere outside it
-- `■ stop` in the bottom border stops a run without Escape
 
 Mouse clicks are only delivered in Pi's fullscreen TUI mode; in regular mode the terminal owns the scrollback and Pi does not capture mouse input. Hover needs pointer-motion reporting, which Pi turns off inside tmux, zellij and screen to keep those multiplexers responsive; there the model and thinking popups still open on click. Without hover, a click on the speed label opens its choices, as a tap does.
 

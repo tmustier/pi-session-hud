@@ -166,7 +166,6 @@ function installHud(
 	const popups: FakePopup[] = [];
 	const changes: string[] = [];
 	const notices: string[] = [];
-	const aborts = { count: 0 };
 	const fakeEditor = {
 		actionHandlers: new Map<string, () => void>([
 			["app.model.select", () => actions.push("model")],
@@ -218,7 +217,6 @@ function installHud(
 		cwd: "/tmp",
 		model,
 		isProjectTrusted: () => true,
-		abort: () => { aborts.count++; },
 		getContextUsage: () => null,
 		sessionManager: { getBranch: () => [] },
 		modelRegistry: {
@@ -259,7 +257,7 @@ function installHud(
 		await fire("model_select");
 	};
 	const renderFooter = (width: number) => footerFactory!(fakeTui, footerTheme, footerData).render(width).map((line) => strip(line).replace(/ +/g, " ").trim()).join("\n");
-	return { fire, selectModel, createCtx, handlers, editorFactory: () => editorFactory!, fakeEditor, actions, forwarded, popups, changes, notices, aborts, bus, emitted, statuses, renderFooter };
+	return { fire, selectModel, createCtx, handlers, editorFactory: () => editorFactory!, fakeEditor, actions, forwarded, popups, changes, notices, bus, emitted, statuses, renderFooter };
 }
 
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
@@ -1340,36 +1338,6 @@ test("a hover preview ignores presses elsewhere, as before", async () => {
 		await wait(HOVER_OPEN_DELAY_MS + 20);
 		press(10, 5);
 		assert.equal(hud.popups[0]!.component.isClosed, false);
-	} finally {
-		await hud.fire("session_shutdown");
-	}
-});
-
-test("while the agent runs, the bottom border offers a stop control that aborts the run", async () => {
-	const hud = installHud("medium");
-	await hud.fire("session_start");
-	try {
-		const editor = hud.editorFactory()(fakeTui, {}, {});
-		assert.match(strip(editor.render(60)[2]!), /^╰─+ \$0\.000 ╯$/);
-		// Idle: the bottom-left corner belongs to the editor.
-		editor.handleMouse(mouse({ x: 3, y: 2 }));
-		assert.equal(hud.aborts.count, 0);
-		assert.equal(hud.forwarded.length, 1);
-
-		await hud.fire("agent_start");
-		assert.match(strip(editor.render(60)[2]!), /^╰ ■ stop ─+ \$0\.000 ╯$/);
-		editor.handleMouse(mouse({ type: "press", x: 3, y: 2 }));
-		editor.handleMouse(mouse({ x: 3, y: 2 }));
-		editor.handleMouse(mouse({ x: 0, y: 2 }));
-		editor.handleMouse(mouse({ x: 8, y: 2 }));
-		assert.equal(hud.aborts.count, 3);
-		editor.handleMouse(mouse({ x: 9, y: 2 }));
-		assert.equal(hud.aborts.count, 3);
-		assert.equal(hud.forwarded.length, 2);
-		assert.equal(hud.popups.length, 0);
-
-		await hud.fire("agent_end");
-		assert.match(strip(editor.render(60)[2]!), /^╰─+ \$0\.000 ╯$/);
 	} finally {
 		await hud.fire("session_shutdown");
 	}

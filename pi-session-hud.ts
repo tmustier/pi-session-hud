@@ -77,7 +77,6 @@ const POPUP_PADDING_X = 1;
 export const HOVER_OPEN_DELAY_MS = 120;
 /** Grace after the pointer reaches a popup edge; the cells beyond it send no events. */
 export const HOVER_LEAVE_DELAY_MS = 250;
-const STOP_LABEL = "■ stop";
 const MENU_TARGET_PREFIX = "menu:";
 const MENU_VALUE_SEPARATOR = "\u0000";
 /** Mirrors the descriptions in Pi's thinking selector. */
@@ -102,7 +101,7 @@ const CONTEXT_WARNING_LEVELS = {
 
 export type ContextBand = "healthy" | "yellow" | "amber" | "red";
 /** Built-in popups, or `menu:<id>` for one registered by another extension. */
-export type ChromeTarget = "model" | "thinking" | "usage" | "stop" | `menu:${string}`;
+export type ChromeTarget = "model" | "thinking" | "usage" | `menu:${string}`;
 export type LabelSegment = { text: string; target?: ChromeTarget };
 export type ChromeHotspot = { row: number; start: number; end: number; target: ChromeTarget };
 /** Geometry of the last rendered editor chrome, used to route mouse input. */
@@ -821,7 +820,6 @@ export default function (pi: ExtensionAPI) {
 	let compactionSettings: CompactionSettingsReader | null = null;
 	let lastRequestSpeedMode: SpeedMode = "off";
 	let extensionSpeedMode: SpeedMode | null = null;
-	let agentRunning = false;
 
 	function selectedModelIdentity(ctx: ExtensionContext | null): ModelIdentity | undefined {
 		const model = ctx?.model;
@@ -1128,7 +1126,6 @@ export default function (pi: ExtensionAPI) {
 		firstUserText = null;
 		lastRequestSpeedMode = "off";
 		extensionSpeedMode = null;
-		agentRunning = false;
 		compactionSettings = readCompactionSettings(ctx.cwd, ctx.isProjectTrusted());
 		refreshContext(ctx);
 		requestAutoCompactPolicy(ctx);
@@ -1314,7 +1311,7 @@ export default function (pi: ExtensionAPI) {
 			async function openChromePopup(target: ChromeTarget, event: TuiMouseEvent, layout: ChromeLayout, pinned: boolean): Promise<void> {
 				const ctx = currentCtx;
 				const model = ctx?.model;
-				if (!ctx || !model || target === "stop") return;
+				if (!ctx || !model) return;
 				if (target === "model" && ctx.scopedModels.length === 0) {
 					// No scope configured: Pi's selector already opens on all models. Only a click goes there.
 					if (pinned) actionHandlers?.get(MODEL_SELECT_ACTION)?.();
@@ -1413,10 +1410,6 @@ export default function (pi: ExtensionAPI) {
 					const target = chromeTargetForEvent(layout, event);
 					if (target) {
 						cancelHoverOpen();
-						if (target === "stop") {
-							currentCtx?.abort();
-							return { handled: true };
-						}
 						const menuId = menuIdFromTarget(target);
 						const menu = menuId === undefined ? undefined : chromeMenus.get(menuId);
 						// Hovering previews the rows, so a mouse click can act directly. A tap has no
@@ -1482,9 +1475,7 @@ export default function (pi: ExtensionAPI) {
 					const usageSegments = inputUsageSegments(hudTheme);
 					const usageMetric = usageSegments.map((segment) => segment.text).join("");
 					const topLeft = topIndicator ? hudTheme.fg("dim", ` ${topIndicator} `) : "";
-					// Stopping a run otherwise needs Escape, which a phone keyboard does not have.
-					const stopLabel = agentRunning ? ` ${STOP_LABEL} ` : "";
-					const bottomLeft = `${stopLabel ? hudTheme.fg("error", stopLabel) : ""}${bottomIndicator ? hudTheme.fg("dim", `${stopLabel ? "" : " "}${bottomIndicator} `) : ""}`;
+					const bottomLeft = bottomIndicator ? hudTheme.fg("dim", ` ${bottomIndicator} `) : "";
 					const topRight = modelLabel ? hudTheme.fg("accent", ` ${modelLabel} `) : "";
 					const bottomRight = usageMetric ? ` ${usageMetric} ` : "";
 					const top = layoutHorizontalBorder(topLeft, topRight, width, border, "╭", "╮");
@@ -1511,8 +1502,6 @@ export default function (pi: ExtensionAPI) {
 						bottomIndex,
 						lineCount: rendered.length,
 						hotspots: [
-							// From the corner through the trailing pad, to give a finger the widest target.
-							...(stopLabel ? [{ row: bottomRow, start: 0, end: Math.min(1 + visibleWidth(stopLabel), bottom.rightStart), target: "stop" as const }] : []),
 							...labelHotspots(labelSegments, 0, top.rightStart + 1, top.rightStart + top.rightWidth),
 							...labelHotspots(usageSegments, bottomRow, bottom.rightStart + 1, bottom.rightStart + bottom.rightWidth),
 						],
@@ -1562,10 +1551,7 @@ export default function (pi: ExtensionAPI) {
 		unregisterChromeMenus();
 		teardown();
 	});
-	pi.on("agent_start", async (_event, ctx) => {
-		agentRunning = true;
-		refreshAndRender(ctx);
-	});
+	pi.on("agent_start", async (_event, ctx) => { refreshAndRender(ctx); });
 	pi.on("before_provider_request", (event, ctx) => {
 		currentCtx = ctx;
 		const payload = event.payload;
@@ -1580,7 +1566,6 @@ export default function (pi: ExtensionAPI) {
 		if (running) editorTui?.requestRender();
 	});
 	pi.on("agent_end", async (_event, ctx) => {
-		agentRunning = false;
 		refreshAndRender(ctx);
 		void refreshGit(ctx);
 		void refreshSubscriptionUsage(ctx);
