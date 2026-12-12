@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- Touch support, for example Rex on iPhone. A tap on the speed label opens its choices instead of cycling, since a tap has no hover preview; a mouse click after hovering still cycles.
+- Pinned popups show a `×` in their top border and close on a click or tap anywhere outside them, so closing no longer needs Escape or a click that takes focus.
+
+### Changed
+
+- A narrow footer stays on one row instead of growing to three. The session label truncates first; when the path no longer fits, the branch and diff stats stand in for it.
+
+### Fixed
+
+- A popup stays above the input box when the terminal resizes while it is open, for example when a phone keyboard opens. It used to keep the screen row it opened on.
+
 ### Changed
 
 - The model popup shows only the provider beside each model. A scoped model's own thinking level is no longer listed there; picking the model still applies it.
