@@ -73,6 +73,12 @@ const MODEL_SELECT_ACTION: AppKeybinding = "app.model.select";
 export const OTHER_MODELS_VALUE = "other";
 const POPUP_MAX_ROWS = 12;
 const POPUP_PADDING_X = 1;
+/**
+ * Below this editor width the top border is one tap target that opens every setting in a
+ * single sheet: three one-row labels side by side are too small to hit with a finger.
+ */
+// agent-default (not a user rule): 2026-12-12
+export const SHEET_MAX_WIDTH = 60;
 /** Hover waits this long so a pointer crossing the label does not flash a popup. */
 export const HOVER_OPEN_DELAY_MS = 120;
 /** Grace after the pointer reaches a popup edge; the cells beyond it send no events. */
@@ -101,13 +107,15 @@ const CONTEXT_WARNING_LEVELS = {
 
 export type ContextBand = "healthy" | "yellow" | "amber" | "red";
 /** Built-in popups, or `menu:<id>` for one registered by another extension. */
-export type ChromeTarget = "model" | "thinking" | "usage" | `menu:${string}`;
+export type ChromeTarget = "model" | "thinking" | "usage" | "sheet" | `menu:${string}`;
 export type LabelSegment = { text: string; target?: ChromeTarget };
 export type ChromeHotspot = { row: number; start: number; end: number; target: ChromeTarget };
 /** Geometry of the last rendered editor chrome, used to route mouse input. */
 export type ChromeLayout = {
 	width: number;
 	innerWidth: number;
+	/** The top border opens the sheet; set when the editor is narrower than SHEET_MAX_WIDTH. */
+	sheet?: boolean;
 	/** Row of the editor's bottom border, or undefined when the HUD wrapped every editor row. */
 	bottomIndex: number | undefined;
 	lineCount: number;
@@ -668,6 +676,128 @@ export class ChromePopup implements ChromeOverlay {
 	invalidate(): void {
 		this.list.invalidate();
 	}
+}
+
+export type SheetSection = { target: ChromeTarget; title: string; items: readonly SelectItem[] };
+type SheetLine = { header: string } | { section: number; item: number };
+
+/**
+ * Every setting on the input border as one full-width list, a titled section per label.
+ * Resolves with "<section>:<item>" for the row that was picked.
+ */
+export class ChromeSheet implements ChromeOverlay {
+	private readonly lines: SheetLine[] = [];
+	/** Per section, so long model ids do not push the thinking descriptions off a narrow sheet. */
+	private readonly labelWidths: number[];
+	private selected: number;
+	private scroll = 0;
+	private closed = false;
+	private _focused = false;
+	onPointer: ((at: PopupPointer) => void) | undefined;
+	closable = true;
+
+	constructor(
+		private readonly sections: readonly SheetSection[],
+		/** Body rows that fit above the editor right now; the rest scroll. */
+		private readonly rowsAvailable: () => number,
+		private readonly border: (text: string) => string,
+		private readonly theme: PopupTheme,
+		private readonly done: (value: string | undefined) => void,
+	) {
+		sections.forEach((section, index) => {
+			this.lines.push({ header: section.title });
+			section.items.forEach((_item, item) => this.lines.push({ section: index, item }));
+		});
+		this.labelWidths = sections.map((section) => widestLabel(section.items));
+		this.selected = this.lines.findIndex((line) => "item" in line);
+	}
+
+	get focused(): boolean {
+		return this._focused;
+	}
+
+	get isClosed(): boolean {
+		return this.closed;
+	}
+
+	set focused(value: boolean) {
+		this._focused = value;
+		if (!value) queueMicrotask(() => { if (!this._focused) this.close(undefined); });
+	}
+
+	close(value?: string): void {
+		if (this.closed) return;
+		this.closed = true;
+		this.done(value);
+	}
+
+	/** Body rows drawn: every line, or as many as fit. */
+	get visibleRows(): number {
+		return Math.max(1, Math.min(this.lines.length, this.rowsAvailable()));
+	}
+
+	private get maxScroll(): number {
+		return Math.max(0, this.lines.length - this.visibleRows);
+	}
+
+	private pick(index: number): void {
+		const line = this.lines[index];
+		if (line && "item" in line) this.close(`${line.section}:${line.item}`);
+	}
+
+	private moveSelection(step: 1 | -1): void {
+		for (let index = this.selected + step; index >= 0 && index < this.lines.length; index += step) {
+			if ("item" in this.lines[index]!) {
+				this.selected = index;
+				// Keep a section's header on screen with its first row.
+				this.scroll = clamp(this.scroll, index - this.visibleRows + 1, Math.max(0, index - 1));
+				return;
+			}
+		}
+	}
+
+	render(width: number): string[] {
+		const inner = Math.max(1, width - 2 - 2 * POPUP_PADDING_X);
+		const pad = " ".repeat(POPUP_PADDING_X);
+		this.scroll = clamp(this.scroll, 0, this.maxScroll);
+		const body = this.lines.slice(this.scroll, this.scroll + this.visibleRows).map((line, offset) => {
+			if ("header" in line) return this.theme.fg("muted", line.header);
+			const item = this.sections[line.section]!.items[line.item]!;
+			const isSelected = this.scroll + offset === this.selected;
+			const label = `${isSelected ? "→ " : "  "}${item.label}${" ".repeat(this.labelWidths[line.section]! - visibleWidth(item.label))}`;
+			const description = item.description ? `  ${this.theme.fg("muted", item.description)}` : "";
+			return `${isSelected ? this.theme.fg("accent", label) : label}${description}`;
+		});
+		const below = this.lines.length - this.scroll - body.length;
+		const more = [this.scroll > 0 ? `↑ ${this.scroll} more` : "", below > 0 ? `↓ ${below} more` : ""].filter(Boolean).join(" · ");
+		return [
+			fitHorizontalBorder("", this.theme.fg("muted", POPUP_CLOSE_LABEL), width, this.border, "╭", "╮"),
+			...body.map((line) => `${this.border("│")}${pad}${padAnsiLine(line, inner)}${pad}${this.border("│")}`),
+			fitHorizontalBorder(more ? this.theme.fg("dim", ` ${more} `) : "", "", width, this.border, "╰", "╯"),
+		];
+	}
+
+	handleInput(data: string): void {
+		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) this.close(undefined);
+		else if (matchesKey(data, "up")) this.moveSelection(-1);
+		else if (matchesKey(data, "down")) this.moveSelection(1);
+		else if (matchesKey(data, "enter")) this.pick(this.selected);
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult {
+		if (event.type === "wheel" && event.wheelDelta) {
+			const scroll = clamp(this.scroll + event.wheelDelta, 0, this.maxScroll);
+			const moved = scroll !== this.scroll;
+			this.scroll = scroll;
+			return { handled: true, render: moved };
+		}
+		if (event.type !== "click" || event.button !== "left") return { handled: true, render: false };
+		if (isPopupCloseHit(event)) this.close(undefined);
+		else if (event.y >= 1 && event.y <= this.visibleRows) this.pick(this.scroll + event.y - 1);
+		return { handled: true };
+	}
+
+	invalidate(): void {}
 }
 
 /**
@@ -1317,7 +1447,34 @@ export default function (pi: ExtensionAPI) {
 				let width: number;
 				let height: number;
 				let create: (done: (value: string | undefined) => void) => ChromeOverlay;
-				if (target === "usage") {
+				let sheetSections: SheetSection[] | undefined;
+				let sheetDone: ((value: string | undefined) => void) | undefined;
+				// Only the sheet changes height after it opens.
+				let currentHeight: (() => number) | undefined;
+				if (target === "sheet") {
+					// One section per label, in the order the border shows them.
+					const sections: SheetSection[] = [];
+					for (const segment of currentModelLabelSegments()) {
+						if (!segment.target) continue;
+						const spec = segment.target === "model" && ctx.scopedModels.length === 0
+							? { title: "Model", items: [{ value: OTHER_MODELS_VALUE, label: "  All models…" }] }
+							: popupSpec(segment.target, ctx, model);
+						if (spec) sections.push({ target: segment.target, title: spec.title, items: spec.items });
+					}
+					if (sections.length === 0) return;
+					sheetSections = sections;
+					width = layout.width;
+					// The rows above the editor, less the sheet's own frame. Read on every frame: a
+					// phone keyboard opening halves them while the sheet is up.
+					const editorFromBottom = tui.terminal.rows - (event.screenY - event.y);
+					const sheet = new ChromeSheet(sections, () => tui.terminal.rows - editorFromBottom - 2, border, hudTheme, (value) => sheetDone?.(value));
+					currentHeight = () => sheet.visibleRows + 2;
+					height = currentHeight();
+					create = (done) => {
+						sheetDone = done;
+						return sheet;
+					};
+				} else if (target === "usage") {
 					const usage = currentSubscriptionUsage();
 					if (!usage) return;
 					const lines = usagePopupLines(usage, Date.now(), hudTheme);
@@ -1345,10 +1502,11 @@ export default function (pi: ExtensionAPI) {
 				// keyboard opening takes half its rows) the popup keeps its distance from the bottom
 				// right corner. Pi reads these options on every frame.
 				const overlayOptions = { row, col, width, nonCapturing: !pinned };
-				const fromBottom = tui.terminal.rows - row;
+				const fromBottom = tui.terminal.rows - row - height;
 				const fromRight = tui.terminal.columns - col;
 				const place = () => {
-					overlayOptions.row = Math.max(0, tui.terminal.rows - fromBottom);
+					if (currentHeight) height = currentHeight();
+					overlayOptions.row = Math.max(0, tui.terminal.rows - fromBottom - height);
 					overlayOptions.col = Math.max(0, tui.terminal.columns - fromRight);
 				};
 				let popup: ChromeOverlay | undefined;
@@ -1400,7 +1558,14 @@ export default function (pi: ExtensionAPI) {
 					stopWatchingPresses();
 					if (activePopup === opened) activePopup = null;
 				}
-				if (value !== undefined) await applyPopupChoice(target, value, ctx);
+				if (value === undefined) return;
+				if (!sheetSections) {
+					await applyPopupChoice(target, value, ctx);
+					return;
+				}
+				const [section, item] = value.split(":").map(Number);
+				const picked = sheetSections[section!]!;
+				await applyPopupChoice(picked.target, picked.items[item!]!.value, ctx);
 			}
 
 			editor.handleMouse = (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
@@ -1418,16 +1583,22 @@ export default function (pi: ExtensionAPI) {
 					return { handled: true, render: false };
 				}
 				if (event.type === "move") {
-					const target = chromeTargetAt(layout, event.x, event.y);
+					// The sheet has no hover preview; only the labels do.
+					const at = chromeTargetAt(layout, event.x, event.y);
+					const target = at === "sheet" ? undefined : at;
 					hoveredTarget = target;
 					handleChromeHover(target, event, layout);
 					if (target) return { handled: true, render: false };
 				} else if (event.type === "click") {
-					const target = chromeTargetForEvent(layout, event);
-					if (target) {
+					const at = chromeTargetForEvent(layout, event);
+					if (at) {
 						cancelHoverOpen();
-						const menuId = menuIdFromTarget(target);
+						const menuId = menuIdFromTarget(at);
 						const menu = menuId === undefined ? undefined : chromeMenus.get(menuId);
+						// On a narrow top border a tap opens the sheet wherever it lands. A label the
+						// pointer hovered first keeps its own popup, as does a label that only acts.
+						const actsDirectly = menu?.onClick !== undefined && resolveChromeMenu(menu).items.length === 0;
+						const target = layout.sheet && event.y === 0 && hoveredTarget !== at && !actsDirectly ? "sheet" : at;
 						// Hovering previews the rows, so a mouse click can act directly. A tap has no
 						// preview, so it opens the rows instead; a menu without rows always acts.
 						const onClick = menu && (hoveredTarget === target || resolveChromeMenu(menu).items.length === 0) ? menu.onClick : undefined;
@@ -1512,14 +1683,18 @@ export default function (pi: ExtensionAPI) {
 					if (bottomIndex === undefined) rendered.push(bottom.line);
 
 					// Each label sits one column after rightStart (its leading pad) and ends before the corner.
+					const sheet = width < SHEET_MAX_WIDTH && labelSegments.some((segment) => segment.target);
 					chromeLayout = {
 						width,
 						innerWidth,
+						sheet,
 						bottomIndex,
 						lineCount: rendered.length,
 						hotspots: [
 							...labelHotspots(labelSegments, 0, top.rightStart + 1, top.rightStart + top.rightWidth),
 							...labelHotspots(usageSegments, bottomRow, bottom.rightStart + 1, bottom.rightStart + bottom.rightWidth),
+							// Last, so a label under the pointer is still found first.
+							...(sheet ? [{ row: 0, start: 0, end: width, target: "sheet" as const }] : []),
 						],
 					};
 					return rendered;

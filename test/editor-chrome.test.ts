@@ -8,6 +8,7 @@ import { CHROME_MENU_EVENT, CHROME_MENU_REQUEST_EVENT, parseChromeMenu } from ".
 import sessionHud, {
 	type ChromeLayout,
 	ChromePopup,
+	ChromeSheet,
 	chromeTargetAt,
 	codexAccountIdFromToken,
 	HOVER_LEAVE_DELAY_MS,
@@ -18,6 +19,7 @@ import sessionHud, {
 	OTHER_MODELS_VALUE,
 	popupPosition,
 	popupWidth,
+	SHEET_MAX_WIDTH,
 	thinkingPopupItems,
 	translateChromeMouseEvent,
 } from "../pi-session-hud.js";
@@ -154,7 +156,7 @@ test("reads the Codex account id from the OAuth access token claims", () => {
 type Handler = (event: unknown, ctx: unknown) => Promise<void> | void;
 
 type FakeModel = { id: string; provider: string; api: string; contextWindow: number; reasoning: boolean; thinkingLevelMap?: Record<string, string> };
-type FakePopup = { component: ChromePopup; options: unknown };
+type FakePopup = { component: ChromePopup | ChromeSheet; options: unknown };
 
 function installHud(
 	thinking: string,
@@ -1388,4 +1390,142 @@ test("a popup keeps its place above the editor when the terminal resizes, as whe
 		fakeTui.terminal.rows = full.rows;
 		await hud.fire("session_shutdown");
 	}
+});
+
+const sheetRows = (component: { render(width: number): string[] }, width: number) =>
+	component.render(width).map((row) => strip(row).replace(/\s+/g, " ").trim());
+
+test("on a narrow editor a tap anywhere on the top border opens every setting in one sheet", async () => {
+	const hud = installHud("medium", { scoped: [{ model: scopedFable }, { model: scopedAstra }] });
+	await hud.fire("session_start");
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		const width = SHEET_MAX_WIDTH - 10;
+		editor.render(width);
+		// The editor frame starts at screen column 0, row 30. The tap lands on bare border.
+		editor.handleMouse(mouse({ x: 4, y: 0, screenX: 4, screenY: 30, width }));
+		await settle();
+		assert.equal(hud.popups.length, 1);
+		assert.equal(hud.forwarded.length, 0);
+		const { component, options } = hud.popups[0]!;
+		assert.deepEqual(options, { overlay: true, overlayOptions: { row: 30 - 12, col: 0, width, nonCapturing: false } });
+		const rows = sheetRows(component, width);
+		assert.match(rows[0]!, /^╭─+ × ╮$/);
+		assert.match(rows.at(-1)!, /^╰─+╯$/);
+		assert.deepEqual(rows.slice(1, -1), [
+			"│ Model │",
+			"│ → claude-fable-5 anthropic │",
+			"│ gpt-6-astra openai-codex │",
+			"│ Other… all models │",
+			"│ Thinking │",
+			"│ off No reasoning │",
+			"│ minimal Very brief reasoning (~1k tokens) │",
+			"│ low Light reasoning (~2k tokens) │",
+			"│ ✓ medium Moderate reasoning (~8k tokens) │",
+			"│ high Deep reasoning (~16k tokens) │",
+		]);
+
+		// A section title is not a row; the row under it is.
+		component.handleMouse(mouse({ x: 6, y: 5, width, height: 12 }));
+		assert.equal(component.isClosed, false);
+		component.handleMouse(mouse({ x: 6, y: 10, width, height: 12 }));
+		await settle();
+		assert.deepEqual(hud.changes, ["thinking:high"]);
+
+		// A tap on a label opens the sheet too, and a row from another section applies there.
+		const line = strip(editor.render(width)[0]!);
+		editor.handleMouse(mouse({ x: line.indexOf("medium") + 1, y: 0, screenY: 30, width }));
+		await settle();
+		assert.ok(hud.popups[1]!.component instanceof ChromeSheet);
+		hud.popups[1]!.component.handleMouse(mouse({ x: 6, y: 3, width, height: 12 }));
+		await settle();
+		assert.deepEqual(hud.changes, ["thinking:high", "model:openai-codex/gpt-6-astra"]);
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("a label the pointer hovered first keeps its own popup on a narrow editor; a wide border is not a target", async () => {
+	const hud = installHud("medium");
+	await hud.fire("session_start");
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		const width = SHEET_MAX_WIDTH - 10;
+		const at = strip(editor.render(width)[0]!).indexOf("medium") + 1;
+		editor.handleMouse(mouse({ type: "move", button: "none", x: at, y: 0, width }));
+		editor.handleMouse(mouse({ x: at, y: 0, width }));
+		await settle();
+		assert.ok(hud.popups[0]!.component instanceof ChromePopup);
+		hud.popups[0]!.component.close(undefined);
+
+		// Hovering bare border previews nothing.
+		editor.handleMouse(mouse({ type: "move", button: "none", x: 4, y: 0, width }));
+		await wait(HOVER_OPEN_DELAY_MS + 20);
+		assert.equal(hud.popups.length, 1);
+
+		editor.render(SHEET_MAX_WIDTH);
+		const forwarded = hud.forwarded.length;
+		editor.handleMouse(mouse({ x: 4, y: 0, width: SHEET_MAX_WIDTH }));
+		await settle();
+		assert.equal(hud.popups.length, 1);
+		assert.equal(hud.forwarded.length, forwarded + 1);
+	} finally {
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("a sheet taller than the room above the editor scrolls by wheel and refits when the terminal resizes", async () => {
+	const hud = installHud("medium", { scoped: [{ model: scopedFable }, { model: scopedAstra }] });
+	await hud.fire("session_start");
+	const full = { ...fakeTui.terminal };
+	try {
+		const editor = hud.editorFactory()(fakeTui, {}, {});
+		const width = SHEET_MAX_WIDTH - 10;
+		editor.render(width);
+		// Editor at row 30 of 40. With the keyboard up the terminal has 19 rows and the editor is at
+		// row 9, leaving 7 of the sheet's 10 lines.
+		editor.handleMouse(mouse({ x: 4, y: 0, screenY: 30, width }));
+		await settle();
+		const { component } = hud.popups[0]!;
+		const placed = (hud.popups[0]!.options as { overlayOptions: { row: number } }).overlayOptions;
+		fakeTui.terminal.rows = 19;
+		let rows = sheetRows(component, width);
+		assert.equal(rows.length, 9);
+		assert.equal(placed.row, 0);
+		assert.equal(rows[1], "│ Model │");
+		assert.match(rows.at(-1)!, /^╰ ↓ 3 more ─+╯$/);
+
+		// A finger drag arrives as wheel events; a flick sends far more than there are rows.
+		for (let i = 0; i < 40; i++) component.handleMouse(mouse({ type: "wheel", button: "none", wheelDelta: 1, x: 6, y: 3, width, height: 9 }));
+		rows = sheetRows(component, width);
+		assert.equal(rows[7], "│ high Deep reasoning (~16k tokens) │");
+		assert.match(rows.at(-1)!, /^╰ ↑ 3 more ─+╯$/);
+		// Rows are picked by where they are drawn now.
+		component.handleMouse(mouse({ x: 6, y: 7, width, height: 9 }));
+		await settle();
+		assert.deepEqual(hud.changes, ["thinking:high"]);
+	} finally {
+		fakeTui.terminal.rows = full.rows;
+		await hud.fire("session_shutdown");
+	}
+});
+
+test("the sheet is keyboard navigable: arrows skip section titles, Enter picks, Escape closes", () => {
+	const picked: Array<string | undefined> = [];
+	const sections = [
+		{ target: "model" as const, title: "Model", items: [{ value: "a", label: "  a" }] },
+		{ target: "thinking" as const, title: "Thinking", items: [{ value: "low", label: "  low" }, { value: "high", label: "  high" }] },
+	];
+	const sheet = new ChromeSheet(sections, () => 10, (text) => text, { fg: (_color, text) => text }, (value) => picked.push(value));
+	sheet.handleInput("\x1b[A");
+	sheet.handleInput("\x1b[B");
+	assert.equal(sheetRows(sheet, 30)[4], "│ → low │");
+	sheet.handleInput("\x1b[B");
+	sheet.handleInput("\x1b[B");
+	sheet.handleInput("\r");
+	assert.deepEqual(picked, ["1:1"]);
+
+	const dismissed: Array<string | undefined> = [];
+	new ChromeSheet(sections, () => 10, (text) => text, { fg: (_color, text) => text }, (value) => dismissed.push(value)).handleInput("\x1b");
+	assert.deepEqual(dismissed, [undefined]);
 });
