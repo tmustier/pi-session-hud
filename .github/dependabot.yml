@@ -5,3 +5,6 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Let a new action release age a week before proposing it.
+    cooldown:
+      default-days: 7
