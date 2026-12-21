@@ -22,6 +22,14 @@ export type UsageWindow = {
 export type SubscriptionUsage = UsageWindow & {
 	provider: string;
 	fiveHour?: UsageWindow;
+	/** Weekly limits that apply only to some models (Anthropic's `weekly_scoped`, e.g. Fable). */
+	modelLimits?: ModelLimit[];
+};
+/** A weekly window scoped to one model family. `key` matches a model id token, e.g. `fable` in `claude-fable-5-2`. */
+export type ModelLimit = UsageWindow & {
+	key: string;
+	label: string;
+	modelId?: string;
 };
 
 type RateLimitWindowUsage = {
@@ -167,9 +175,45 @@ function parseAnthropicPayloadWindow(window: any): RateLimitWindowUsage | null {
 	return { usedPercent, resetAtSeconds: resetAtMs && Number.isFinite(resetAtMs) ? resetAtMs / 1000 : undefined };
 }
 
+function parseAnthropicModelLimits(limits: unknown): ModelLimit[] {
+	if (!Array.isArray(limits)) return [];
+	return limits.flatMap((limit: any): ModelLimit[] => {
+		const model = limit?.scope?.model;
+		if (limit?.kind !== "weekly_scoped" || !model || limit.scope.surface) return [];
+		const usedPercent = usedPercentFrom(limit.percent_precise ?? limit.percent);
+		const label = typeof model.display_name === "string" && model.display_name ? model.display_name : undefined;
+		const key = (typeof limit.scope_key === "string" && limit.scope_key ? limit.scope_key : label)?.toLowerCase();
+		if (usedPercent === undefined || !key) return [];
+		const resetAtMs = typeof limit.resets_at === "string" ? Date.parse(limit.resets_at) : NaN;
+		return [{
+			key,
+			label: label ?? key,
+			...(typeof model.id === "string" && model.id ? { modelId: model.id } : {}),
+			usedPercent,
+			...(Number.isFinite(resetAtMs) ? { resetAtMs } : {}),
+		}];
+	});
+}
+
 export function parseAnthropicSubscriptionUsagePayload(payload: any, provider = "anthropic"): SubscriptionUsage | null {
 	const weekly = parseAnthropicPayloadWindow(payload?.seven_day ?? payload?.seven_day_oauth_apps);
-	return weekly ? makeSubscriptionUsage(provider, weekly, parseAnthropicPayloadWindow(payload?.five_hour)) : null;
+	if (!weekly) return null;
+	const usage = makeSubscriptionUsage(provider, weekly, parseAnthropicPayloadWindow(payload?.five_hour));
+	const modelLimits = parseAnthropicModelLimits(payload?.limits);
+	return modelLimits.length ? { ...usage, modelLimits } : usage;
+}
+
+/** The scoped weekly limit that applies to a model, matched by exact id or by a token of its id or name. */
+export function modelLimitFor(usage: SubscriptionUsage, model: { id: string; name?: string } | undefined): ModelLimit | undefined {
+	if (!model || !usage.modelLimits?.length) return undefined;
+	const tokens = new Set(`${model.id} ${model.name ?? ""}`.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+	return usage.modelLimits.find((limit) => limit.modelId ? model.id === limit.modelId || model.id.startsWith(`${limit.modelId}-`) : tokens.has(limit.key));
+}
+
+/** The weekly window that binds a model: its scoped limit when that is more used than the shared weekly limit. */
+export function bindingWeeklyWindow(usage: SubscriptionUsage, model: { id: string; name?: string } | undefined): UsageWindow & { label?: string } {
+	const scoped = modelLimitFor(usage, model);
+	return scoped && scoped.usedPercent > usage.usedPercent ? scoped : usage;
 }
 
 /** Parse CodexBar's account-wide quota, not Pi's app-specific allowance. */

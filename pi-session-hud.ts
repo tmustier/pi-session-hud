@@ -53,7 +53,7 @@ import {
 	readCompactionSettings,
 } from "./native-compaction-limit.js";
 
-import { parseSubscriptionUsageFromHeaders, SUPPORTED_SUBSCRIPTION_USAGE_PROVIDERS, type SubscriptionUsage, type UsageWindow } from "./subscription-usage.js";
+import { bindingWeeklyWindow, modelLimitFor, parseSubscriptionUsageFromHeaders, SUPPORTED_SUBSCRIPTION_USAGE_PROVIDERS, type SubscriptionUsage, type UsageWindow } from "./subscription-usage.js";
 import { getUsageCollector } from "./usage-collector.js";
 
 const FAST_MODE_STATUS_KEY = "fast-mode";
@@ -875,9 +875,11 @@ export function usagePace(window: UsageWindow, windowMs: number, now: number): n
 type UsagePopupTheme = { fg(color: ThemeColor, text: string): string };
 
 /** One line per window: `Weekly: 38% used (12% ahead) | resets in 4d18h`, columns aligned across lines. */
-export function usagePopupLines(usage: SubscriptionUsage, now: number, theme: UsagePopupTheme): string[] {
+export function usagePopupLines(usage: SubscriptionUsage, now: number, theme: UsagePopupTheme, model?: { id: string; name?: string }): string[] {
+	const scoped = modelLimitFor(usage, model);
 	const rows = [
 		{ label: "Weekly:", window: usage, windowMs: ONE_WEEK_MS, countdown: formatResetCountdown },
+		...(scoped ? [{ label: `${scoped.label} weekly:`, window: scoped as UsageWindow, windowMs: ONE_WEEK_MS, countdown: formatResetCountdown }] : []),
 		...(usage.fiveHour ? [{ label: "5h:", window: usage.fiveHour, windowMs: FIVE_HOURS_MS, countdown: formatShortCountdown }] : []),
 	].map(({ label, window, windowMs, countdown }) => {
 		const pace = usagePace(window, windowMs, now);
@@ -1044,7 +1046,11 @@ export default function (pi: ExtensionAPI) {
 
 	function updateSubscriptionUsage(usage: SubscriptionUsage | null | undefined) {
 		if (!usage) return;
-		latestSubscriptionUsage = usage;
+		// Response headers carry no model-scoped limits; keep the last probe's until the next probe.
+		const previous = latestSubscriptionUsage;
+		latestSubscriptionUsage = !usage.modelLimits && previous?.provider === usage.provider && previous.modelLimits
+			? { ...usage, modelLimits: previous.modelLimits }
+			: usage;
 		requestChromeRender();
 	}
 
@@ -1158,7 +1164,10 @@ export default function (pi: ExtensionAPI) {
 	/** Bottom-right label: subscription quota (clickable, it has a popup) or session cost on API-key billing. */
 	function inputUsageSegments(theme: Theme): LabelSegment[] {
 		const subscriptionUsage = currentSubscriptionUsage();
-		if (subscriptionUsage) return [{ text: theme.fg("muted", `${Math.round(100 - subscriptionUsage.usedPercent)}% left`), target: "usage" }];
+		if (subscriptionUsage) {
+			const weekly = bindingWeeklyWindow(subscriptionUsage, currentCtx?.model);
+			return [{ text: theme.fg("muted", `${Math.round(100 - weekly.usedPercent)}% left`), target: "usage" }];
+		}
 		if (isUsingSubscriptionAuth(currentCtx)) return [];
 		const cost = sessionCost(currentCtx);
 		return [{ text: theme.fg("muted", `$${cost.toFixed(cost < 1 ? 3 : 2)}`) }];
@@ -1238,8 +1247,10 @@ export default function (pi: ExtensionAPI) {
 			const compactLeft = sessionLabel ? `${compactLeftBase} ${sessionDivider} ${sessionLabel}` : compactLeftBase;
 			const subscriptionUsage = currentSubscriptionUsage();
 			const provider = currentCtx?.model?.provider ?? "";
-			const resetIn = subscriptionUsage?.resetAtMs ? formatResetCountdown(subscriptionUsage.resetAtMs) : "";
-			const detailFull = provider ? theme.fg("muted", resetIn ? `${provider} weekly reset in ${resetIn}  ` : provider) : "";
+			const weekly = subscriptionUsage ? bindingWeeklyWindow(subscriptionUsage, currentCtx?.model) : undefined;
+			const resetIn = weekly?.resetAtMs ? formatResetCountdown(weekly.resetAtMs) : "";
+			const weeklyName = weekly?.label ? `${weekly.label} weekly` : "weekly";
+			const detailFull = provider ? theme.fg("muted", resetIn ? `${provider} ${weeklyName} reset in ${resetIn}  ` : provider) : "";
 			const detailCompact = resetIn ? theme.fg("muted", `${resetIn}  `) : "";
 			const line = (left: string, detail: string) =>
 				fitLeftRight(left, footerRight(extensionStatuses, detail, left, width, theme), width);
@@ -1499,7 +1510,7 @@ export default function (pi: ExtensionAPI) {
 				} else if (target === "usage") {
 					const usage = currentSubscriptionUsage();
 					if (!usage) return;
-					const lines = usagePopupLines(usage, Date.now(), hudTheme);
+					const lines = usagePopupLines(usage, Date.now(), hudTheme, currentCtx?.model);
 					width = infoPopupWidth(lines, tui.terminal.columns);
 					height = infoPopupHeight(lines, width);
 					create = (done) => new InfoPopup("Usage", lines, border, hudTheme, () => done(undefined));
