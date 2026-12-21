@@ -11,6 +11,7 @@ import {
 	usagePace,
 	usagePopupLines,
 } from "../pi-session-hud.js";
+import { bindingWeeklyWindow, modelLimitFor } from "../subscription-usage.js";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -145,4 +146,34 @@ test("an info popup wraps rather than truncating at narrow widths", () => {
 	]);
 	assert.ok(rendered.every((line) => visibleWidth(line) === width));
 	assert.ok(rendered.every((line) => !line.includes("…")));
+});
+
+test("Anthropic model-scoped weekly limits apply only to the matching model", () => {
+	const reset = "2026-12-22T03:00:00+00:00";
+	const usage = parseAnthropicSubscriptionUsagePayload({
+		seven_day: { utilization: 67, resets_at: reset },
+		limits: [
+			{ kind: "weekly_all", percent: 67, resets_at: reset, scope: null },
+			{ kind: "weekly_scoped", percent: 100, percent_precise: 100, resets_at: reset, scope: { model: { id: null, display_name: "Fable" }, surface: null }, scope_key: "fable" },
+			{ kind: "weekly_scoped", percent: 10, resets_at: reset, scope: { model: null, surface: { display_name: "Cowork" } }, scope_key: "cowork" },
+		],
+	}, "claude-code")!;
+	assert.deepEqual(usage.modelLimits, [{ key: "fable", label: "Fable", usedPercent: 100, resetAtMs: Date.parse(reset) }]);
+	assert.equal(modelLimitFor(usage, { id: "claude-fable-5-2" })?.label, "Fable");
+	assert.equal(modelLimitFor(usage, { id: "claude-opus-5-5", name: "Claude Opus 5.5" }), undefined);
+	// The scoped limit binds only when it is the more used one.
+	assert.equal(bindingWeeklyWindow(usage, { id: "claude-fable-5-2" }).usedPercent, 100);
+	assert.equal(bindingWeeklyWindow(usage, { id: "claude-opus-5-5" }).usedPercent, 67);
+	assert.equal(bindingWeeklyWindow({ ...usage, modelLimits: [{ ...usage.modelLimits![0], usedPercent: 5 }] }, { id: "claude-fable-5-2" }).usedPercent, 67);
+	// An explicit model id matches that id or its dated variants, not a token.
+	const byId = { ...usage, modelLimits: [{ key: "x", label: "X", modelId: "claude-x-1", usedPercent: 50 }] };
+	assert.ok(modelLimitFor(byId, { id: "claude-x-1-20261201" }));
+	assert.equal(modelLimitFor(byId, { id: "claude-x-10" }), undefined);
+
+	const now = Date.parse(reset) - 3.5 * DAY;
+	assert.deepEqual(usagePopupLines(usage, now, plain, { id: "claude-fable-5-2" }), [
+		"Weekly:        67% used (17% ahead) | resets in 3d12h",
+		"Fable weekly: 100% used (50% ahead) | resets in 3d12h",
+	]);
+	assert.equal(usagePopupLines(usage, now, plain, { id: "claude-opus-5-5" }).length, 1);
 });

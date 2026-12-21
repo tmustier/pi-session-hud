@@ -4,6 +4,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext, type Theme } fro
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { modelLimitFor } from "./subscription-usage.js";
 import { getUsageCollector, type UsageObservation } from "./usage-collector.js";
 
 export interface ProviderPolicy {
@@ -34,12 +35,14 @@ export function isRateLimitFailure(message: AssistantMessage): boolean {
 	return message.stopReason === "error" && /rate.?limit|too many requests|(?<![a-z0-9])429(?![a-z0-9])|subscription_sharing_usage_limit_exceeded|usage limit (?:reached|exceeded)/i.test(message.errorMessage ?? "");
 }
 
-export interface BlockingWindow { label: "5-hour" | "weekly"; resetAtMs: number }
-export function nextBlockingReset(observation: UsageObservation, now: number): BlockingWindow | undefined {
+export interface BlockingWindow { label: string; resetAtMs: number }
+export function nextBlockingReset(observation: UsageObservation, now: number, model?: { id: string; name?: string }): BlockingWindow | undefined {
 	const usage = observation.usage;
+	const scoped = modelLimitFor(usage, model);
 	const exhausted = [
-		{ label: "5-hour" as const, window: usage.fiveHour },
-		{ label: "weekly" as const, window: usage },
+		{ label: "5-hour", window: usage.fiveHour },
+		{ label: "weekly", window: usage },
+		...(scoped ? [{ label: `${scoped.label} weekly`, window: scoped }] : []),
 	].filter(({ window }) => window && window.usedPercent >= 100);
 	// Missing reset information cannot justify a scheduled retry.
 	if (exhausted.some(({ window }) => !window?.resetAtMs || !Number.isFinite(window.resetAtMs))) return undefined;
@@ -59,7 +62,7 @@ export function formatResetTime(resetAtMs: number, now: number): string {
 }
 
 export function waitNotice(provider: string, window: BlockingWindow, source: UsageObservation["source"], now: number, theme: Pick<Theme, "fg" | "bold">): string[] {
-	const name = provider === "anthropic" ? "Anthropic" : provider === "openai" || provider === "openai-codex" ? "OpenAI" : provider;
+	const name = provider === "anthropic" || provider === "claude-code" ? "Anthropic" : provider === "openai" || provider === "openai-codex" ? "OpenAI" : provider;
 	const minutes = Math.max(0, Math.ceil((window.resetAtMs - now) / 60_000));
 	return [
 		theme.fg("warning", source === "codexbar" ? `CodexBar reports that the ${name} subscription has reached its ${window.label} usage limit.` : `Your ${name} subscription has reached its ${window.label} usage limit.`),
@@ -126,7 +129,7 @@ export default function rateLimitRetry(pi: ExtensionAPI) {
 			let observation = await untilAborted(collector.refresh(ctx, message.provider, Date.now()), controller.signal);
 			while (!controller.signal.aborted && observation) {
 				if (observation.source === "codexbar" && !policy.allowCodexBarInference) break;
-				const window = nextBlockingReset(observation, Date.now());
+				const window = nextBlockingReset(observation, Date.now(), ctx.modelRegistry.find(message.provider, message.model) ?? { id: message.model });
 				if (!window) break;
 				waited = true;
 				resumeBackgroundProbes ??= collector.pauseBackgroundProbes();

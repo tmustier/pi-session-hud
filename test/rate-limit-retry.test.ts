@@ -39,6 +39,14 @@ test("uses unrounded exhaustion and wakes at the first blocking reset without as
 	assert.equal(nextBlockingReset(observation(100, 0, 100), 1000), undefined);
 });
 
+test("a model-scoped weekly limit blocks only its own model", () => {
+	const o = observation(50, 0, 1000);
+	o.usage.modelLimits = [{ key: "fable", label: "Fable", usedPercent: 100, resetAtMs: 2000 }];
+	assert.deepEqual(nextBlockingReset(o, 0, { id: "claude-fable-5-2" }), { label: "Fable weekly", resetAtMs: 2000 });
+	assert.equal(nextBlockingReset(o, 0, { id: "claude-opus-5-5" }), undefined);
+	assert.equal(nextBlockingReset(o, 0), undefined);
+});
+
 test("uses the local timezone and daylight saving time, with no weekday guessing", () => {
 	const previous = process.env.TZ;
 	process.env.TZ = "Europe/London";

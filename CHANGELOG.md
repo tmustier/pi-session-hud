@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Subscription quota for the `claude-code` provider. The HUD reads Claude Code's stored login read-only and queries Anthropic's usage endpoint, so `% left`, the reset countdown and subscription waiting now work with Claude Code.
+- Model-scoped weekly limits, such as Anthropic's Fable-only limit. With a matching model selected, `% left` and the footer countdown follow whichever weekly limit is more used, the usage popup adds a line such as `Fable weekly: 100% used`, and subscription waiting waits for that limit's reset. Other models are unaffected.
+
 ## [0.10.0] - 2026-12-12
 
 Touch support, for use on a phone such as Rex on iPhone.
