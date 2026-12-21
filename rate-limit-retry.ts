@@ -59,7 +59,7 @@ export function formatResetTime(resetAtMs: number, now: number): string {
 }
 
 export function waitNotice(provider: string, window: BlockingWindow, source: UsageObservation["source"], now: number, theme: Pick<Theme, "fg" | "bold">): string[] {
-	const name = provider === "anthropic" ? "Anthropic" : provider === "openai" || provider === "openai-codex" ? "OpenAI" : provider;
+	const name = provider === "anthropic" || provider === "claude-code" ? "Anthropic" : provider === "openai" || provider === "openai-codex" ? "OpenAI" : provider;
 	const minutes = Math.max(0, Math.ceil((window.resetAtMs - now) / 60_000));
 	return [
 		theme.fg("warning", source === "codexbar" ? `CodexBar reports that the ${name} subscription has reached its ${window.label} usage limit.` : `Your ${name} subscription has reached its ${window.label} usage limit.`),

@@ -1,7 +1,11 @@
 /** Shared subscription usage readers. No timers or UI are started by importing this module. */
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export const SUPPORTED_SUBSCRIPTION_USAGE_PROVIDERS = new Set(["openai", "openai-codex", "anthropic"]);
+export const SUPPORTED_SUBSCRIPTION_USAGE_PROVIDERS = new Set(["openai", "openai-codex", "anthropic", "claude-code"]);
 const CODEX_JWT_AUTH_CLAIM = "https://api.openai.com/auth";
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const ANTHROPIC_OAUTH_BETA = "oauth-2025-04-20";
@@ -163,9 +167,9 @@ function parseAnthropicPayloadWindow(window: any): RateLimitWindowUsage | null {
 	return { usedPercent, resetAtSeconds: resetAtMs && Number.isFinite(resetAtMs) ? resetAtMs / 1000 : undefined };
 }
 
-export function parseAnthropicSubscriptionUsagePayload(payload: any): SubscriptionUsage | null {
+export function parseAnthropicSubscriptionUsagePayload(payload: any, provider = "anthropic"): SubscriptionUsage | null {
 	const weekly = parseAnthropicPayloadWindow(payload?.seven_day ?? payload?.seven_day_oauth_apps);
-	return weekly ? makeSubscriptionUsage("anthropic", weekly, parseAnthropicPayloadWindow(payload?.five_hour)) : null;
+	return weekly ? makeSubscriptionUsage(provider, weekly, parseAnthropicPayloadWindow(payload?.five_hour)) : null;
 }
 
 /** Parse CodexBar's account-wide quota, not Pi's app-specific allowance. */
@@ -217,14 +221,62 @@ export async function fetchCodexSubscriptionUsage(ctx: ExtensionContext): Promis
 	return payload ? parseCodexSubscriptionUsagePayload(payload) : null;
 }
 
-export async function fetchAnthropicSubscriptionUsage(ctx: ExtensionContext): Promise<SubscriptionUsage | null> {
-	const token = await ctx.modelRegistry.getApiKeyForProvider("anthropic");
-	if (!token) return null;
+async function fetchAnthropicOAuthUsage(token: string, provider: string): Promise<SubscriptionUsage | null> {
 	const payload = await fetchJson("https://api.anthropic.com/api/oauth/usage", {
 		Authorization: `Bearer ${token}`,
 		"anthropic-beta": ANTHROPIC_OAUTH_BETA,
 		"User-Agent": "pi-session-hud",
 		accept: "application/json",
 	});
-	return payload ? parseAnthropicSubscriptionUsagePayload(payload) : null;
+	return payload ? parseAnthropicSubscriptionUsagePayload(payload, provider) : null;
+}
+
+export async function fetchAnthropicSubscriptionUsage(ctx: ExtensionContext): Promise<SubscriptionUsage | null> {
+	const token = await ctx.modelRegistry.getApiKeyForProvider("anthropic");
+	return token ? fetchAnthropicOAuthUsage(token, "anthropic") : null;
+}
+
+/** Claude Code's config dir as the claude-code provider resolves it for its CLI worker. */
+export function claudeCodeConfigDir(env: Record<string, string | undefined> = process.env): string | undefined {
+	return env.PI_CLAUDE_CODE_CONFIG_DIR || env.CLAUDE_CONFIG_DIR || undefined;
+}
+
+/** Claude Code suffixes its macOS keychain item with a hash of a non-default config dir. */
+export function claudeCodeKeychainService(configDir?: string): string {
+	return configDir ? `Claude Code-credentials-${createHash("sha256").update(configDir).digest("hex").slice(0, 8)}` : "Claude Code-credentials";
+}
+
+/** Read an unexpired access token from Claude Code's stored credentials JSON. */
+export function parseClaudeCodeAccessToken(raw: string, now = Date.now()): string | undefined {
+	try {
+		const oauth = JSON.parse(raw)?.claudeAiOauth;
+		const token = oauth?.accessToken;
+		if (typeof token !== "string" || !token) return undefined;
+		// Never refresh here: rotating the refresh token would sign Claude Code out. Claude Code refreshes on its next request.
+		const expiresAt = numberFrom(oauth.expiresAt);
+		return expiresAt !== undefined && expiresAt <= now ? undefined : token;
+	} catch {
+		return undefined;
+	}
+}
+
+async function readClaudeCodeAccessToken(pi: ExtensionAPI): Promise<string | undefined> {
+	const configDir = claudeCodeConfigDir();
+	if (process.platform === "darwin") {
+		const result = await pi.exec("security", ["find-generic-password", "-s", claudeCodeKeychainService(configDir), "-w"], { timeout: 5000 }).catch(() => null);
+		const token = result && result.code === 0 && !result.killed ? parseClaudeCodeAccessToken(result.stdout.trim()) : undefined;
+		if (token) return token;
+	}
+	// Linux and Windows (and macOS fallback) keep credentials in a plain file.
+	const raw = await readFile(join(configDir ?? join(homedir(), ".claude"), ".credentials.json"), "utf8").catch(() => undefined);
+	return raw ? parseClaudeCodeAccessToken(raw) : undefined;
+}
+
+/**
+ * The claude-code provider shells out to Claude Code and holds no token Pi can lend us,
+ * so borrow Claude Code's own stored OAuth login (the account the provider bills) read-only.
+ */
+export async function fetchClaudeCodeSubscriptionUsage(pi: ExtensionAPI): Promise<SubscriptionUsage | null> {
+	const token = await readClaudeCodeAccessToken(pi);
+	return token ? fetchAnthropicOAuthUsage(token, "claude-code") : null;
 }

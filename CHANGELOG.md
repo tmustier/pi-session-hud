@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Subscription quota for the `claude-code` provider. The HUD reads Claude Code's stored login read-only and queries Anthropic's usage endpoint, so `% left`, the reset countdown and subscription waiting now work with Claude Code.
+
 ## [0.10.0] - 2026-12-12
 
 Touch support, for use on a phone such as Rex on iPhone.

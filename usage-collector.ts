@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { fetchAnthropicSubscriptionUsage, fetchCodexBarSubscriptionUsage, fetchCodexSubscriptionUsage, SUPPORTED_SUBSCRIPTION_USAGE_PROVIDERS, type SubscriptionUsage } from "./subscription-usage.js";
+import { fetchAnthropicSubscriptionUsage, fetchClaudeCodeSubscriptionUsage, fetchCodexBarSubscriptionUsage, fetchCodexSubscriptionUsage, SUPPORTED_SUBSCRIPTION_USAGE_PROVIDERS, type SubscriptionUsage } from "./subscription-usage.js";
 
 export interface UsageObservation {
 	usage: SubscriptionUsage;
@@ -37,6 +37,7 @@ export class UsageCollector {
 		const startedAt = Date.now();
 		const request = (async (): Promise<UsageObservation | null> => {
 			const usage = await (provider === "anthropic" ? fetchAnthropicSubscriptionUsage(ctx)
+				: provider === "claude-code" ? fetchClaudeCodeSubscriptionUsage(this.pi)
 				: provider === "openai" ? fetchCodexBarSubscriptionUsage(this.pi) : fetchCodexSubscriptionUsage(ctx)).catch(() => null);
 			if (!usage) return null;
 			return { usage, startedAt, observedAt: Date.now(), source: provider === "openai" ? "codexbar" : "provider" };
