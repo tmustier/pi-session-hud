@@ -222,3 +222,17 @@ Pi cannot filter notes by loaded extensions, so startup notes cover only changes
 affecting both the HUD and retry extension. When releasing, add short notes for
 meaningful shared changes or required actions under released `## [x.y.z]`
 headings. Leave out entries for releases that do not need a notice.
+
+## Releasing
+
+Releases publish from GitHub Actions through npm trusted publishing, with
+provenance; no npm token is involved. To release:
+
+1. Merge a pull request to `main` that bumps `version` in `package.json` and
+   `package-lock.json` and dates the `CHANGELOG.md` entry.
+2. Tag that commit and push the tag: `git tag v<version> && git push origin v<version>`.
+
+[`publish.yml`](.github/workflows/publish.yml) checks that the tag matches
+`package.json`, is on `main` and is not yet published, runs the checks and
+tests, then publishes in the `npm` environment. Only that workflow file, in this
+repository and environment, can publish the package, and npm refuses tokens for it.

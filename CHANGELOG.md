@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.11.1] - 2026-12-21
+
+### Changed
+
+- Releases now publish from GitHub Actions through npm trusted publishing, with provenance attesting which commit and workflow built each version. No npm token can publish the package.
+
 ## [0.11.0] - 2026-12-21
 
 ### Added
